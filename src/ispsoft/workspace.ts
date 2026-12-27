@@ -24,14 +24,24 @@ export function normalizeVirtualPath(inputPath: string): string {
     throw new FileTransformError('Path must be non-empty');
   }
   const posix = raw.replace(/\\/g, '/');
-  if (posix.includes('\0')) {
-    throw new FileTransformError('Invalid null byte in path');
+  if (/[\x00-\x1f:]/.test(posix)) {
+    throw new FileTransformError('Invalid control character or colon in path');
   }
   const resolved = posix.startsWith('/')
     ? path.posix.normalize(posix)
     : path.posix.normalize(`${DEFAULT_WORK_DIR}/${posix}`);
   if (resolved.includes('..') || (resolved !== DEFAULT_WORK_DIR && !resolved.startsWith(`${DEFAULT_WORK_DIR}/`))) {
     throw new FileTransformError(`Path must reside inside ${DEFAULT_WORK_DIR} (${resolved})`);
+  }
+  const segments = resolved.slice(DEFAULT_WORK_DIR.length).split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (/[. ]$/.test(seg)) {
+      throw new FileTransformError(`Invalid trailing dot or space in path segment (${seg})`);
+    }
+    const base = seg.split('.')[0].toUpperCase();
+    if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(base)) {
+      throw new FileTransformError(`Reserved Windows device name is forbidden in path (${seg})`);
+    }
   }
   return resolved;
 }

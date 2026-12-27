@@ -448,8 +448,8 @@ test('All 3 AI-agent PDF download channels work end-to-end: MCP tool + workspace
   // Channel 3: Direct HTTP application/pdf download routes (/api/projects/download & /api/projects/pdf)
   const port = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
-  const tsxBin = path.resolve(process.cwd(), 'node_modules/.bin/tsx');
-  const child = spawn(tsxBin, ['server.ts'], {
+  const tsxCli = path.resolve(process.cwd(), 'node_modules/tsx/dist/cli.mjs');
+  const child = spawn(process.execPath, [tsxCli, 'server.ts'], {
     cwd: process.cwd(),
     env: {
       ...process.env,

@@ -12,6 +12,7 @@ import {
   approveChangeProposalByHuman,
   createDefaultSafetyPolicy,
   createLiveChangeProposal,
+  evaluateVorSafetyEnvelope,
   executeGatedLiveWrite,
   expandDeviceSequence,
   getChangeProposal,
@@ -24,7 +25,7 @@ import {
 } from './otSafetyControlPlane.js';
 import { controlSimulator, forceAndWriteSimulator, startSimulatorSession } from './simulator.js';
 import { MCP_TOOLS, executeMcpTool, executeMcpToolAsync } from './tools.js';
-import { hasFile, resetWorkspaceMemoryCacheForTests, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
+import { hasFile, normalizeVirtualPath, resetWorkspaceMemoryCacheForTests, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
 
 const VALID_SIGNING_SECRET = 'test-ot-permit-signing-secret-256bit-key-0123456789';
 
@@ -915,5 +916,106 @@ test('OT Safety 10: Kill-switch epoch revocation, emergency rollback, HTTP 404/4
     assert.ok(typeof verifyTampered.first_corrupted_seq === 'number');
   } finally {
     await h.cleanup();
+  }
+});
+
+test('OT Safety 11: Regression guards for bank-boundary overflow, address aliasing, workspace names, recursion, and HTTP case-sensitive auth/CSP', async () => {
+  // 1. Leading-zero DVP aliasing (D0202 -> D202) and AS flat/dotted aliasing (Y0 -> Y0.0)
+  const dvpPolicy = createDefaultSafetyPolicy();
+  dvpPolicy.allowed_write_addresses = ['D*', 'S*'];
+  dvpPolicy.forbidden_addresses = ['D202'];
+  const aliasDvp = evaluateVorSafetyEnvelope({
+    policy: dvpPolicy,
+    device: 'D0202',
+    values: [42],
+    model: 'ES2',
+  });
+  assert.equal(aliasDvp.allowed, false);
+  assert.ok(aliasDvp.violations.some((v) => v.code === 'VOR_FORBIDDEN_SAFETY_ZONE' && v.device === 'D202'));
+
+  const asPolicy = createDefaultSafetyPolicy();
+  asPolicy.allowed_write_addresses = ['Y*'];
+  asPolicy.forbidden_addresses = ['Y0.0'];
+  const aliasAs = evaluateVorSafetyEnvelope({
+    policy: asPolicy,
+    device: 'Y0',
+    values: [true],
+    model: 'AS228T',
+  });
+  assert.equal(aliasAs.allowed, false);
+  assert.ok(aliasAs.violations.some((v) => v.code === 'VOR_FORBIDDEN_SAFETY_ZONE' && v.device === 'Y0.0'));
+
+  // 2. Contiguous Modbus PDU bank-boundary overflow (S1023 + 2 must NOT spill into 0x0400 / X0)
+  const overflow = evaluateVorSafetyEnvelope({
+    policy: dvpPolicy,
+    device: 'S1023',
+    values: [true, true],
+    model: 'ES2',
+  });
+  assert.equal(overflow.allowed, false);
+  assert.ok(overflow.violations.some((v) => v.code === 'VOR_BANK_BOUNDARY_OVERFLOW'));
+
+  // 3. Windows NTFS ADS / reserved names / trailing dots blocked in normalizeVirtualPath
+  for (const badPath of ['/workspace/foo:bar.isp', '/workspace/CON.isp', '/workspace/sample_es2.isp.']) {
+    assert.throws(() => normalizeVirtualPath(badPath), badPath);
+  }
+
+  // 4. Gateway mutual recursion blocked (ispsoft_invoke -> ispsoft_run_batch / ispsoft_execute_code)
+  const nestedBatch = (await executeMcpToolAsync('ispsoft_invoke', {
+    tool: 'ispsoft_run_batch',
+    args: { steps: [] },
+  })) as { success: boolean; error_code?: string };
+  assert.equal(nestedBatch.success, false);
+  assert.equal(nestedBatch.error_code, 'VALIDATION_ERROR');
+
+  const nestedCode = (await executeMcpToolAsync('ispsoft_invoke', {
+    tool: 'ispsoft_execute_code',
+    args: { code: 'return 1;' },
+  })) as { success: boolean; error_code?: string };
+  assert.equal(nestedCode.success, false);
+  assert.equal(nestedCode.error_code, 'VALIDATION_ERROR');
+
+  // 5. HTTP case-sensitive auth bypass blocked & HTML download forces attachment + CSP sandbox
+  const prevToken = process.env.ISPSOFT_MCP_AUTH_TOKEN;
+  const prevWorkDir = process.env.ISPSOFT_WORK_DIR;
+  const tmpWork = fs.mkdtempSync(path.join(os.tmpdir(), 'ispsoft-sec-reg-'));
+  process.env.ISPSOFT_WORK_DIR = tmpWork;
+  process.env.ISPSOFT_MCP_AUTH_TOKEN = 'test-regression-bearer-token-1234567890';
+  resetWorkspaceMemoryCacheForTests();
+  seedDefaultWorkspace();
+  writeFileBuffer('/workspace/xss_test.html', Buffer.from('<script>alert(1)</script>', 'utf8'), true);
+
+  const { app } = await import('../../server.js');
+  const srv = http.createServer(app);
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const addr = srv.address() as { port: number };
+  try {
+    const upperMcp = await fetch(`http://127.0.0.1:${addr.port}/MCP`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }),
+    });
+    assert.equal(upperMcp.status, 401);
+
+    const upperApi = await fetch(`http://127.0.0.1:${addr.port}/API/tools`);
+    assert.equal(upperApi.status, 401);
+
+    const htmlRes = await fetch(
+      `http://127.0.0.1:${addr.port}/api/projects/download?path=${encodeURIComponent('/workspace/xss_test.html')}&inline=1`,
+      { headers: { authorization: `Bearer ${process.env.ISPSOFT_MCP_AUTH_TOKEN}` } },
+    );
+    assert.equal(htmlRes.status, 200);
+    assert.match(htmlRes.headers.get('content-disposition') ?? '', /^attachment;/);
+    assert.equal(htmlRes.headers.get('content-security-policy'), 'sandbox');
+    assert.equal(htmlRes.headers.get('x-content-type-options'), 'nosniff');
+  } finally {
+    srv.close();
+    srv.closeAllConnections?.();
+    if (prevToken === undefined) delete process.env.ISPSOFT_MCP_AUTH_TOKEN;
+    else process.env.ISPSOFT_MCP_AUTH_TOKEN = prevToken;
+    if (prevWorkDir === undefined) delete process.env.ISPSOFT_WORK_DIR;
+    else process.env.ISPSOFT_WORK_DIR = prevWorkDir;
+    resetWorkspaceMemoryCacheForTests();
+    fs.rmSync(tmpWork, { recursive: true, force: true });
   }
 });

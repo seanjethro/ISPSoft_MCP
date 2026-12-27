@@ -25,7 +25,7 @@ function collectTsFiles(dirRel) {
   const absDir = path.join(ROOT, dirRel);
   if (!fs.existsSync(absDir)) return out;
   for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
-    const rel = path.join(dirRel, entry.name);
+    const rel = path.join(dirRel, entry.name).split(path.sep).join('/');
     if (entry.isDirectory()) {
       out.push(...collectTsFiles(rel));
     } else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts')) {

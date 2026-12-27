@@ -274,7 +274,7 @@ export interface ModbusTcpClientRequest {
   snapshot_path?: string;
 }
 
-export function createDeltaModbusTcpDriver(opts: {
+function createDeltaModbusTcpDriver(opts: {
   host: string;
   port?: number;
   unitId?: number;

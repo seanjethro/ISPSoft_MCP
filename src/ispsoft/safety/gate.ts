@@ -966,7 +966,20 @@ export async function executeGatedLiveWrite(
       };
       writeFileBuffer(backupPath, Buffer.from(JSON.stringify(backupDoc, null, 2), 'utf8'), true);
 
-      // LOCK 8: Persist Consumed Nonce & Rate Timestamp -> Wire Write -> Canary Readback -> Watchdog Poll
+      // LOCK 8: Final TOCTOU Kill-Switch & Proposal-Status Re-Check -> Persist Nonce -> Wire Write
+      const ksPreWire = getKillSwitchState();
+      if (ksPreWire.active || claims.epoch !== ksPreWire.epoch) {
+        throw new FileTransformError(
+          `KILL_SWITCH_ACTIVE: Plant Kill-Switch engaged or epoch changed immediately before wire write (${ksPreWire.reason ?? 'epoch mismatch'}).`,
+        );
+      }
+      const proposalPreWire = ensureProposalsLoaded().proposals.get(claims.proposal_id);
+      if (proposalPreWire && proposalPreWire.status === 'REJECTED') {
+        throw new FileTransformError(
+          `PROPOSAL_REJECTED: Proposal ${claims.proposal_id} was rejected before wire write.`,
+        );
+      }
+
       commitPermitNonce(claims.nonce, claims.expires_at);
       recordLiveWriteTimestamp(policy.blast_radius.window_ms);
 

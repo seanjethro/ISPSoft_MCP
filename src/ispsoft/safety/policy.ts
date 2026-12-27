@@ -1,3 +1,4 @@
+import { mapDevice, reverseMapModbus } from '../dvpModbus.js';
 import { FileTransformError } from '../limits.js';
 import {
   POLICY_FILENAME,
@@ -392,13 +393,38 @@ function parseAddressLinearIndex(
   return parseInt(numStr, 10);
 }
 
+function canonicalizePolicyDevice(device: string, model = 'ES2'): string {
+  const clean = device.trim().toUpperCase();
+  const dotM = /^([A-Z]+)(\d+)\.(\d+)$/.exec(clean);
+  if (dotM) {
+    return `${dotM[1]}${parseInt(dotM[2], 10)}.${parseInt(dotM[3], 10)}`;
+  }
+  const m = /^([A-Z]+)(\d+)$/.exec(clean);
+  if (!m) return clean;
+  const prefix = m[1];
+  const isOctal = (prefix === 'X' || prefix === 'Y') && isOctalIoModel(model);
+  if (isOctal) {
+    if (!/^[0-7]+$/.test(m[2])) return clean;
+    return `${prefix}${parseInt(m[2], 8).toString(8)}`;
+  }
+  const num = parseInt(m[2], 10);
+  if (!Number.isFinite(num)) return clean;
+  if (!isOctalIoModel(model) && (prefix === 'X' || prefix === 'Y')) {
+    return `${prefix}${Math.floor(num / 16)}.${num % 16}`;
+  }
+  return `${prefix}${num}`;
+}
+
 export function matchesDevicePattern(device: string, pattern: string, model = 'ES2'): boolean {
-  const dev = device.trim().toUpperCase();
+  const dev = canonicalizePolicyDevice(device, model);
   const pat = pattern.trim().toUpperCase();
   if (!pat) return false;
   if (pat === dev) return true;
   if (pat.endsWith('*')) {
     return dev.startsWith(pat.slice(0, -1));
+  }
+  if (!pat.includes('-')) {
+    return canonicalizePolicyDevice(pat, model) === dev;
   }
 
   // Dotted bit range e.g. Y0.0-Y0.15 or Y0.0-0.15 (AS/AH series)
@@ -417,10 +443,15 @@ export function matchesDevicePattern(device: string, pattern: string, model = 'E
   // Scalar numeric range e.g. Y0-Y17 (octal on DVP, decimal on AS/AH) or D200-D210
   const rangeM = /^([A-Z]+)(\d+)-([A-Z]+)?(\d+)$/.exec(pat);
   const devM = /^([A-Z]+)(\d+)$/.exec(dev);
-  if (rangeM && devM && rangeM[1] === devM[1] && (!rangeM[3] || rangeM[3] === devM[1])) {
+  if (rangeM && (!rangeM[3] || rangeM[3] === rangeM[1])) {
     const start = parseAddressLinearIndex(rangeM[1], rangeM[2], undefined, model);
     const end = parseAddressLinearIndex(rangeM[1], rangeM[4], undefined, model);
-    const idx = parseAddressLinearIndex(devM[1], devM[2], undefined, model);
+    const idx =
+      devM && devM[1] === rangeM[1]
+        ? parseAddressLinearIndex(devM[1], devM[2], undefined, model)
+        : dotDevM && dotDevM[1] === rangeM[1] && !isOctalIoModel(model) && (dotDevM[1] === 'X' || dotDevM[1] === 'Y')
+          ? parseAddressLinearIndex(dotDevM[1], dotDevM[2], dotDevM[3], model)
+          : null;
     if (start !== null && end !== null && idx !== null) {
       return idx >= Math.min(start, end) && idx <= Math.max(start, end);
     }
@@ -431,7 +462,7 @@ export function matchesDevicePattern(device: string, pattern: string, model = 'E
 }
 
 export function expandDeviceSequence(baseDevice: string, count: number, model = 'ES2'): string[] {
-  const clean = baseDevice.trim().toUpperCase();
+  const clean = canonicalizePolicyDevice(baseDevice, model);
   if (count <= 1) return [clean];
 
   // Dotted bit addressing e.g. Y0.14 -> Y0.14, Y0.15, Y1.0 (16 bits per word)
@@ -536,6 +567,27 @@ export function evaluateVorSafetyEnvelope(opts: {
       device: opts.device.toUpperCase(),
       message: `Write touches ${values.length} points, exceeding plant safety cap of ${policy.blast_radius.max_points_per_write} points per write.`,
     });
+  }
+
+  // 1b. Contiguous Modbus PDU bank-boundary overflow protection (prevents S1023+2 -> X0, M1535+2 -> C0, etc.)
+  if (values.length > 1) {
+    try {
+      const mapped = mapDevice(opts.device, model);
+      const access = mapped.accesses[mapped.accesses.length - 1];
+      for (let i = 0; i < values.length; i++) {
+        const rev = reverseMapModbus(access.pdu_address + i, access.function_code, model);
+        const expectedDev = devices[i];
+        if (!rev || canonicalizePolicyDevice(rev.device, model) !== expectedDev) {
+          violations.push({
+            code: 'VOR_BANK_BOUNDARY_OVERFLOW',
+            device: expectedDev,
+            message: `Multi-point write starting at "${opts.device.toUpperCase()}" (count=${values.length}) overflows its Modbus memory bank at offset +${i} (PDU 0x${(access.pdu_address + i).toString(16).toUpperCase().padStart(4, '0')} maps to ${rev?.device ?? 'unmapped'}, expected ${expectedDev}).`,
+          });
+        }
+      }
+    } catch {
+      // Synthetic/non-Modbus device names continue through standard VoR rules below.
+    }
   }
 
   // 2. Persistent sliding-window rate limit

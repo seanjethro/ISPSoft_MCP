@@ -5554,8 +5554,17 @@ export const MCP_TOOLS: McpToolDef[] = [
     handler: () => ({ success: false, error: 'ispsoft_invoke requires async execution' }),
     asyncHandler: async (args) => {
       const targetTool = String(args.tool ?? '').trim();
-      if (!targetTool || targetTool === 'ispsoft_invoke') {
-        return { success: false, error_code: 'VALIDATION_ERROR', error: 'Specify a valid non-recursive target tool name.' };
+      if (
+        !targetTool ||
+        targetTool === 'ispsoft_invoke' ||
+        targetTool === 'ispsoft_run_batch' ||
+        targetTool === 'ispsoft_execute_code'
+      ) {
+        return {
+          success: false,
+          error_code: 'VALIDATION_ERROR',
+          error: 'Specify a valid non-recursive target tool name (gateway meta-tools cannot be nested inside ispsoft_invoke).',
+        };
       }
       const toolArgs =
         args.args && typeof args.args === 'object' && !Array.isArray(args.args)

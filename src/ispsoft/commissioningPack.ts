@@ -343,7 +343,7 @@ export interface CommissioningPackInput {
 
 export function generateCommissioningHandoverPack(input: CommissioningPackInput) {
   const inv = extractProjectTagInventory(input.project_path);
-  const hash8 = inv.project_content_hash.replace(/^[^:]+:/, '').slice(0, 8);
+  const hash8 = inv.project_content_hash.replace(/^(?:[^:]+:)+/, '').slice(0, 8);
   const outDir = input.output_dir?.trim()
     ? normalizeVirtualPath(input.output_dir)
     : normalizeVirtualPath(`/workspace/handover/${inv.project_name}_${hash8}`);

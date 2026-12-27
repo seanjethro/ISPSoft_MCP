@@ -406,7 +406,7 @@ function interpolateValue(
   return value;
 }
 
-const DISALLOWED_NESTED_TOOLS = new Set(['ispsoft_run_batch', 'ispsoft_execute_code']);
+const DISALLOWED_NESTED_TOOLS = new Set(['ispsoft_invoke', 'ispsoft_run_batch', 'ispsoft_execute_code']);
 
 export async function runBatchPipeline(
   opts: {
@@ -650,12 +650,12 @@ export async function executeCodeMode(
         pumpJobs();
       };
 
-      if (toolName === 'ispsoft_execute_code') {
+      if (DISALLOWED_NESTED_TOOLS.has(toolName)) {
         const p = Promise.resolve().then(() => {
           resolveWithJson({
             success: false,
             error_code: 'SECURITY_BLOCKED',
-            error: 'Recursive ispsoft_execute_code calls are forbidden inside the sandbox.',
+            error: `Recursive or nested gateway call "${toolName}" is forbidden inside the sandbox.`,
           });
         });
         pendingHostCalls.add(p);

@@ -76,15 +76,18 @@ const __filename = fileURLToPath(import.meta.url);
 seedDefaultWorkspace();
 
 export const app = express();
+app.set('case sensitive routing', true);
 
 // Request ID, CORS, and MCP HTTP headers (pure headless API server, no UI)
 app.use((req: Request, res: Response, next: NextFunction) => {
-  const reqId = (typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id'].trim()) || crypto.randomUUID();
+  const rawReqId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'].trim() : '';
+  const reqId = /^[A-Za-z0-9._-]{1,64}$/.test(rawReqId) ? rawReqId : crypto.randomUUID();
+  const normPath = req.path.toLowerCase();
   res.locals.requestId = reqId;
   res.setHeader('X-Request-Id', reqId);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  const isSafetyAdminPath = req.path.startsWith('/api/safety');
+  const isSafetyAdminPath = normPath.startsWith('/api/safety');
   const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
   if (reqOrigin) {
     const rawAllowed = isSafetyAdminPath
@@ -116,7 +119,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 // Optional Bearer authentication guard when ISPSOFT_MCP_AUTH_TOKEN is configured
 // Note: /api/safety/* uses its own dedicated out-of-band human operator credential (never shared with AI agents!)
 app.use((req: Request, res: Response, next: NextFunction) => {
-  if (req.path.startsWith('/api/safety')) {
+  const normPath = req.path.toLowerCase();
+  if (normPath.startsWith('/api/safety')) {
     next();
     return;
   }
@@ -126,13 +130,13 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     return;
   }
   if (
-    req.path === '/' ||
-    req.path === '/llms.txt' ||
-    req.path === '/.well-known/mcp.json' ||
-    req.path === '/.well-known/mcp/server-card.json' ||
-    req.path === '/api/health' ||
-    req.path === '/api/ready' ||
-    (!req.path.startsWith('/mcp') && !req.path.startsWith('/api/'))
+    normPath === '/' ||
+    normPath === '/llms.txt' ||
+    normPath === '/.well-known/mcp.json' ||
+    normPath === '/.well-known/mcp/server-card.json' ||
+    normPath === '/api/health' ||
+    normPath === '/api/ready' ||
+    (!normPath.startsWith('/mcp') && !normPath.startsWith('/api/'))
   ) {
     next();
     return;
@@ -737,9 +741,12 @@ app.get('/api/projects/download', (req: Request, res: Response) => {
     const norm = normalizeVirtualPath(filePath);
     const data = readFileBuffer(norm);
     const safeFilename = path.posix.basename(norm).replace(/["\r\n\\]/g, '_');
-    const inline = req.query.inline === '1' || req.query.inline === 'true';
-    res.setHeader('Content-Type', inferDownloadContentType(norm));
+    const contentType = inferDownloadContentType(norm);
+    const allowInline = contentType === 'application/pdf' || contentType.startsWith('text/plain');
+    const inline = allowInline && (req.query.inline === '1' || req.query.inline === 'true');
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${safeFilename}"`);
+    res.setHeader('Content-Security-Policy', 'sandbox');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.send(data);
   } catch (err) {
@@ -1123,10 +1130,11 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 const port = Number(process.env.PORT || 3000);
+const bindHost = process.env.ISPSOFT_BIND_HOST?.trim() || '127.0.0.1';
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
 if (isDirectRun) {
-  const httpServer = app.listen(port, '0.0.0.0', () => {
-    console.log(`ISPSoft Headless MCP Server listening on http://0.0.0.0:${port} (HTTP/SSE /mcp + stdio.ts)`);
+  const httpServer = app.listen(port, bindHost, () => {
+    console.log(`ISPSoft Headless MCP Server listening on http://${bindHost}:${port} (HTTP/SSE /mcp + stdio.ts)`);
   });
 
   const gracefulShutdown = (signal: string) => {

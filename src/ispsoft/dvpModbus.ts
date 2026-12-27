@@ -56,7 +56,7 @@ function mapDvpDevice(address: string, model: string): ModbusMapping {
   } else {
     number = parseInt(rawNumber, 10);
   }
-  const original = `${area}${rawNumber.toUpperCase()}`;
+  const original = `${area}${area === 'X' || area === 'Y' ? number.toString(8) : number}`;
 
   const maxD = ['ES3', 'EX3', 'EH3', 'SV2', 'SE'].includes(model) ? 11999 : 9999;
 

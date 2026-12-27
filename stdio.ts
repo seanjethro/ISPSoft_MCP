@@ -69,6 +69,7 @@ function emitFramingError(code: number, errorCode: 'PROTOCOL_PARSE_ERROR' | 'PRO
   });
 }
 
+const STDIO_SESSION_ID = 'mcp-stdio-session';
 let dispatchQueue: Promise<void> = Promise.resolve();
 
 function dispatchRawJson(jsonText: string): void {
@@ -100,7 +101,7 @@ function dispatchRawJson(jsonText: string): void {
         }
         const responses: Record<string, unknown>[] = [];
         for (const item of parsed) {
-          const r = await handleSingleRpcAsync(item as RpcMessage, { requestId: reqId });
+          const r = await handleSingleRpcAsync(item as RpcMessage, { requestId: reqId, mcpSessionId: STDIO_SESSION_ID });
           if (r.status !== 204 && r.body !== null) responses.push(r.body);
         }
         if (responses.length > 0) {
@@ -109,7 +110,7 @@ function dispatchRawJson(jsonText: string): void {
         return;
       }
 
-      const outcome = await handleSingleRpcAsync(parsed as RpcMessage, { requestId: reqId });
+      const outcome = await handleSingleRpcAsync(parsed as RpcMessage, { requestId: reqId, mcpSessionId: STDIO_SESSION_ID });
       if (outcome.status !== 204 && outcome.body !== null) {
         writeMessage(outcome.body);
       }

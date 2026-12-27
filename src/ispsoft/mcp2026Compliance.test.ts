@@ -67,6 +67,11 @@ test('MCP 2026-07-28 stateless server/discover and per-request _meta work withou
   assert.equal(disc.status, 200);
   const result = (disc.body as { result: Record<string, unknown> }).result;
   assert.equal(result.protocolVersion, '2026-07-28');
+  assert.equal(result.resultType, 'complete');
+  assert.equal(result.cacheScope, 'public');
+  assert.equal(result.ttlMs, 300_000);
+  assert.ok(Array.isArray(result.supportedVersions));
+  assert.ok((result.supportedVersions as string[]).includes('2026-07-28'));
   assert.ok(Array.isArray(result.supportedProtocolVersions));
   assert.ok((result.supportedProtocolVersions as string[]).includes('2026-07-28'));
   assert.ok(result.cache && typeof (result.cache as { ttlMs: number }).ttlMs === 'number');
@@ -84,8 +89,54 @@ test('MCP 2026-07-28 stateless server/discover and per-request _meta work withou
     },
   });
   assert.equal(listRes.status, 200);
-  const tools = ((listRes.body as { result: { tools: unknown[] } }).result).tools;
+  const listResult = (listRes.body as { result: Record<string, unknown> }).result;
+  assert.equal(listResult.resultType, 'complete');
+  assert.equal(listResult.cacheScope, 'public');
+  assert.equal(listResult.ttlMs, 3_600_000);
+  const tools = listResult.tools as unknown[];
   assert.equal(tools.length, 5);
+
+  const meta2026 = { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } };
+  const promptsRes = handleSingleRpc({ jsonrpc: '2.0', id: 'p-26', method: 'prompts/list', params: meta2026 });
+  const promptsResult = (promptsRes.body as { result: Record<string, unknown> }).result;
+  assert.equal(promptsResult.resultType, 'complete');
+  assert.equal(promptsResult.cacheScope, 'public');
+  assert.equal(promptsResult.ttlMs, 3_600_000);
+
+  const tplRes = handleSingleRpc({ jsonrpc: '2.0', id: 'rt-26', method: 'resources/templates/list', params: meta2026 });
+  const tplResult = (tplRes.body as { result: Record<string, unknown> }).result;
+  assert.equal(tplResult.resultType, 'complete');
+  assert.equal(tplResult.cacheScope, 'public');
+  assert.equal(tplResult.ttlMs, 3_600_000);
+
+  const resList = handleSingleRpc({ jsonrpc: '2.0', id: 'rl-26', method: 'resources/list', params: meta2026 });
+  const resListResult = (resList.body as { result: Record<string, unknown> }).result;
+  assert.equal(resListResult.resultType, 'complete');
+  assert.equal(resListResult.cacheScope, 'private');
+  assert.equal(resListResult.ttlMs, 0);
+
+  const resRead = handleSingleRpc({
+    jsonrpc: '2.0',
+    id: 'rr-26',
+    method: 'resources/read',
+    params: { uri: 'ispsoft://llms.txt', ...meta2026 },
+  });
+  const resReadResult = (resRead.body as { result: Record<string, unknown> }).result;
+  assert.equal(resReadResult.resultType, 'complete');
+  assert.equal(resReadResult.cacheScope, 'private');
+  assert.equal(resReadResult.ttlMs, 0);
+
+  // Legacy 2025-03-26 responses omit 2026-07-28 cache metadata
+  const legacyList = handleSingleRpc({
+    jsonrpc: '2.0',
+    id: 'list-legacy',
+    method: 'tools/list',
+    params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2025-03-26' } },
+  });
+  const legacyResult = (legacyList.body as { result: Record<string, unknown> }).result;
+  assert.equal(legacyResult.resultType, undefined);
+  assert.equal(legacyResult.cacheScope, undefined);
+  assert.equal(legacyResult.ttlMs, undefined);
 
   // Malformed per-request protocolVersion in _meta is rejected with -32602 for both sync and async paths
   const badMeta = handleSingleRpc({
@@ -250,7 +301,7 @@ test('Official MCP Registry server.json, package.json mcpName, llms.txt, and Age
   assert.ok(typeof pkg.scripts.inspect === 'string' && pkg.scripts.inspect.includes('@modelcontextprotocol/inspector'));
 
   const skillPath = path.join(ROOT, 'skills/delta-ispsoft-plc/SKILL.md');
-  const skillText = fs.readFileSync(skillPath, 'utf8');
+  const skillText = fs.readFileSync(skillPath, 'utf8').replace(/\r\n/g, '\n');
   assert.ok(skillText.startsWith('---\nname: delta-ispsoft-plc\n'));
   assert.ok(fs.existsSync(path.join(ROOT, 'skills/delta-ispsoft-plc/references/ot-safety-playbook.md')));
   assert.ok(fs.existsSync(path.join(ROOT, 'skills/delta-ispsoft-plc/references/tool-recipes.md')));
@@ -280,7 +331,7 @@ test('Official MCP Registry server.json, package.json mcpName, llms.txt, and Age
 test('Spawned stdio.ts transport maintains strict stdout JSON-RPC byte purity across handshake, discovery, resources, and tool errors', async () => {
   const tmpWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ispsoft-stdio-purity-ws-'));
   const tmpSafetyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ispsoft-stdio-purity-ot-'));
-  const tsxBin = path.join(ROOT, 'node_modules/.bin/tsx');
+  const tsxCli = path.join(ROOT, 'node_modules/tsx/dist/cli.mjs');
   try {
     const messages = [
       { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2026-07-28' } },
@@ -297,7 +348,7 @@ test('Spawned stdio.ts transport maintains strict stdout JSON-RPC byte purity ac
     ];
 
     const stdoutText = await new Promise<string>((resolve, reject) => {
-      const child = spawn(tsxBin, ['stdio.ts'], {
+      const child = spawn(process.execPath, [tsxCli, 'stdio.ts'], {
         cwd: ROOT,
         env: {
           ...process.env,

@@ -182,7 +182,45 @@ export function readLlmsIndexText(): string {
 const MAX_MCP_SESSIONS = 1000;
 const MCP_SESSION_IDLE_TTL_MS = 60 * 60 * 1000;
 
-export const mcpSessions = new Map<string, { createdAt: string; lastSeenAt: number; logLevel: string }>();
+export const mcpSessions = new Map<string, { createdAt: string; lastSeenAt: number; logLevel: string; protocolVersion?: string }>();
+
+const DEFAULT_STATIC_CACHE_TTL_MS = 3_600_000;
+const DISCOVER_CACHE_TTL_MS = 300_000;
+
+function decorate2026Result<T extends Record<string, unknown>>(
+  method: string,
+  result: T,
+  effectiveVersion: string,
+): T {
+  if (effectiveVersion !== '2026-07-28') {
+    return result;
+  }
+  if (method === 'server/discover') {
+    return {
+      resultType: 'complete',
+      cacheScope: 'public',
+      ttlMs: DISCOVER_CACHE_TTL_MS,
+      ...result,
+    };
+  }
+  if (method === 'tools/list' || method === 'prompts/list' || method === 'resources/templates/list') {
+    return {
+      resultType: 'complete',
+      cacheScope: 'public',
+      ttlMs: DEFAULT_STATIC_CACHE_TTL_MS,
+      ...result,
+    };
+  }
+  if (method === 'resources/list' || method === 'resources/read') {
+    return {
+      resultType: 'complete',
+      cacheScope: 'private',
+      ttlMs: 0,
+      ...result,
+    };
+  }
+  return result;
+}
 
 export function pruneMcpSessions(now = Date.now()): void {
   for (const [sid, info] of mcpSessions.entries()) {
@@ -825,6 +863,8 @@ function handleSingleRpcInner(
     };
   }
   const statelessRequestedVersion = typeof rawMetaProto === 'string' ? rawMetaProto.trim() : '';
+  const sessionProtocolVersion = ctx.mcpSessionId ? mcpSessions.get(ctx.mcpSessionId)?.protocolVersion ?? '' : '';
+  const effectiveVersion = statelessRequestedVersion || sessionProtocolVersion;
 
   if (msg.method === 'server/discover') {
     const requestedVersion =
@@ -833,22 +873,42 @@ function handleSingleRpcInner(
     const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requestedVersion)
       ? requestedVersion
       : MCP_PROTOCOL_VERSION;
+    if (ctx.mcpSessionId) {
+      const existing = mcpSessions.get(ctx.mcpSessionId);
+      if (existing) {
+        existing.protocolVersion = negotiatedVersion;
+        existing.lastSeenAt = Date.now();
+      } else {
+        pruneMcpSessions();
+        mcpSessions.set(ctx.mcpSessionId, {
+          createdAt: new Date().toISOString(),
+          lastSeenAt: Date.now(),
+          logLevel: 'info',
+          protocolVersion: negotiatedVersion,
+        });
+      }
+    }
     return {
       status: 200,
       body: {
         jsonrpc: '2.0',
         id,
-        result: {
-          protocolVersion: negotiatedVersion,
-          supportedProtocolVersions: Array.from(SUPPORTED_PROTOCOL_VERSIONS),
-          serverInfo: buildServerInfo(),
-          capabilities: buildServerCapabilities(),
-          instructions: buildServerInstructions(),
-          cache: {
-            ttlMs: 300_000,
-            scope: 'server',
+        result: decorate2026Result(
+          'server/discover',
+          {
+            protocolVersion: negotiatedVersion,
+            supportedVersions: Array.from(SUPPORTED_PROTOCOL_VERSIONS),
+            supportedProtocolVersions: Array.from(SUPPORTED_PROTOCOL_VERSIONS),
+            serverInfo: buildServerInfo(),
+            capabilities: buildServerCapabilities(),
+            instructions: buildServerInstructions(),
+            cache: {
+              ttlMs: DISCOVER_CACHE_TTL_MS,
+              scope: 'server',
+            },
           },
-        },
+          negotiatedVersion,
+        ),
       },
     };
   }
@@ -859,7 +919,12 @@ function handleSingleRpcInner(
       statelessRequestedVersion;
     const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requestedVersion) ? requestedVersion : MCP_PROTOCOL_VERSION;
     const newSid = ctx.mcpSessionId && mcpSessions.has(ctx.mcpSessionId) ? ctx.mcpSessionId : `mcp-${crypto.randomUUID()}`;
-    mcpSessions.set(newSid, { createdAt: new Date().toISOString(), lastSeenAt: Date.now(), logLevel: 'info' });
+    mcpSessions.set(newSid, {
+      createdAt: new Date().toISOString(),
+      lastSeenAt: Date.now(),
+      logLevel: 'info',
+      protocolVersion: negotiatedVersion,
+    });
     return {
       status: 200,
       newSessionId: newSid,
@@ -898,16 +963,22 @@ function handleSingleRpcInner(
       body: {
         jsonrpc: '2.0',
         id,
-        result: {
-          tools,
-        },
+        result: decorate2026Result('tools/list', { tools }, effectiveVersion),
       },
     };
   }
   if (msg.method === 'resources/list') {
     return {
       status: 200,
-      body: { jsonrpc: '2.0', id, result: { resources: listStaticAndDynamicResources() } },
+      body: {
+        jsonrpc: '2.0',
+        id,
+        result: decorate2026Result(
+          'resources/list',
+          { resources: listStaticAndDynamicResources() },
+          effectiveVersion,
+        ),
+      },
     };
   }
   if (msg.method === 'resources/templates/list') {
@@ -916,8 +987,10 @@ function handleSingleRpcInner(
       body: {
         jsonrpc: '2.0',
         id,
-        result: {
-          resourceTemplates: [
+        result: decorate2026Result(
+          'resources/templates/list',
+          {
+            resourceTemplates: [
             {
               uriTemplate: 'ispsoft://projects/{name}/overview',
               name: 'Project Overview',
@@ -961,7 +1034,9 @@ function handleSingleRpcInner(
               mimeType: 'application/json',
             },
           ],
-        },
+          },
+          effectiveVersion,
+        ),
       },
     };
   }
@@ -1032,10 +1107,24 @@ function handleSingleRpcInner(
         },
       };
     }
-    return { status: 200, body: { jsonrpc: '2.0', id, result: content } };
+    return {
+      status: 200,
+      body: {
+        jsonrpc: '2.0',
+        id,
+        result: decorate2026Result('resources/read', content as unknown as Record<string, unknown>, effectiveVersion),
+      },
+    };
   }
   if (msg.method === 'prompts/list') {
-    return { status: 200, body: { jsonrpc: '2.0', id, result: { prompts: MCP_PROMPTS } } };
+    return {
+      status: 200,
+      body: {
+        jsonrpc: '2.0',
+        id,
+        result: decorate2026Result('prompts/list', { prompts: MCP_PROMPTS }, effectiveVersion),
+      },
+    };
   }
   if (msg.method === 'prompts/get') {
     const name = String(paramsObj.name ?? '');
