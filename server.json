@@ -1,11 +1,11 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.seniorhwan/ispsoft-mcp",
-  "title": "Delta ISPSoft Zero-Trust OT MCP Server",
-  "description": "Zero-Trust OT MCP server for Delta ISPSoft PLCs: Soft-PLC simulator and human-gated Modbus safety.",
+  "name": "io.github.seanjethro/ispsoft-mcp",
+  "title": "ISPSoft MCP for Delta PLCs",
+  "description": "Inspect Delta ISPSoft projects, simulate ladder logic and export PDF reports without PLC hardware.",
   "version": "1.2.0",
   "repository": {
-    "url": "https://github.com/seniorhwan/ispsoft-mcp",
+    "url": "https://github.com/seanjethro/ispsoftmcp",
     "source": "github"
   },
   "packages": [

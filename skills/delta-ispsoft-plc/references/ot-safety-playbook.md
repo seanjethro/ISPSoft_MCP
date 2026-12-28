@@ -4,12 +4,12 @@ Follow this exact sequence whenever a user asks to inspect or change values on a
 
 ## 1. Check Safety Posture First (Read-Only)
 Invoke `ispsoft_safety_status` to verify:
-- Whether `effective_live_write_mode` is `READ_ONLY`, `GATED_LIVE_WRITES_ACTIVE`, or `FROZEN_BY_KILL_SWITCH`.
-- Which PLC addresses are allowlisted in `allowed_write_addresses` (empty `[]` by default = deny-by-default).
+- Read `effective_live_write_mode`. The default is `READ_ONLY_DEFAULT`. Only `HUMAN_PERMIT_GATED` allows consideration of a separately approved write.
+- Check `policy_summary.allowed_write_addresses`. It defaults to an empty list.
 - Whether a plant kill-switch is currently engaged.
 
 ## 2. Read Live PLC Values Safely
-Invoke `ispsoft_modbus_tcp_client` with `action: "read_device"` (read-only, always permitted for hosts inside `ISPSOFT_ALLOWED_PLC_HOSTS`). Never request write permissions if the user only asked for diagnostics or monitoring.
+For authorized diagnostics, invoke `ispsoft_modbus_tcp_client` with `action: "read_device"`. Non-loopback targets require an entry in `ISPSOFT_ALLOWED_PLC_HOSTS`. Stop after reporting the readings if the user only asked for monitoring.
 
 ## 3. Create a Shadow-Twin Verified Change Proposal
 Invoke `ispsoft_propose_live_change` with:

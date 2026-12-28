@@ -116,9 +116,9 @@ function finalizeToolCallEnvelope(
 }
 
 export const SERVER_NAME = 'ispsoft';
-export const SERVER_TITLE = 'Delta ISPSoft Zero-Trust OT MCP Server';
+export const SERVER_TITLE = 'ISPSoft MCP for Delta PLCs';
 export const SERVER_DESCRIPTION =
-  'Zero-Trust OT MCP server for Delta ISPSoft PLCs (DVP/AS/AH): 5-tool progressive gateway, Soft-PLC simulator, formal verification, and human-permit-gated Modbus TCP safety control plane.';
+  'Inspect Delta ISPSoft projects, simulate ladder logic and export PDF reports without PLC hardware.';
 export const SERVER_VERSION = '1.2.0';
 export const MCP_PROTOCOL_VERSION = '2026-07-28';
 export const SUPPORTED_PROTOCOL_VERSIONS = new Set([
@@ -150,8 +150,9 @@ export function buildServerCapabilities() {
 
 export function buildServerInstructions(): string {
   const toolCount = getAnnotatedTools().length;
+  const gatewayCount = getToolsForMode('gateway').length;
   return [
-    `Zero-Trust OT headless Delta ISPSoft PLC MCP server (${toolCount} underlying PLC tools exposed through 5 progressive gateway tools, ~96% schema token reduction).`,
+    `Delta ISPSoft MCP server for PLC projects. The full catalog has ${toolCount} tools, including ${gatewayCount} gateway tools and ${toolCount - gatewayCount} discoverable operations.`,
     'Start with ispsoft_discover_tools to search and hydrate schemas on demand, call ispsoft_invoke (with fields/limit/compact) for single operations, chain compile/simulate/verify loops in one turn via ispsoft_run_batch or ispsoft_execute_code (QuickJS-WASM), and inspect spilled payloads with ispsoft_read_artifact.',
     'Generate software-rendered PLC PDF dossiers (vector Ladder Diagrams, variables, HWCONFIG, Modbus map, audit) via ispsoft_export_project_pdf or download them directly as binary MCP resources at ispsoft://projects/{name}/documentation.pdf.',
     'Read ispsoft://llms.txt or ispsoft://workspace/files for orientation.',
@@ -464,7 +465,7 @@ export function listStaticAndDynamicResources() {
     {
       uri: 'ispsoft://llms.txt',
       name: 'Agent-Native Documentation Index (llms.txt)',
-      description: 'Concise machine-readable guide to the 5-tool progressive gateway, 103 PLC tools, PDF documentation export, Zero-Trust OT safety rules, and common workflows.',
+      description: 'Guide to the tool catalog, PDF reports, Zero-Trust OT controls, and common workflows.',
       mimeType: 'text/markdown',
     },
     {

@@ -15,7 +15,7 @@ Use this skill whenever interacting with `ispsoft-mcp` to inspect, author, simul
 ## Core Operating Principles
 
 1. **Use the 5-Tool Progressive Gateway First**:
-   - Call `ispsoft_discover_tools` with a focused query (e.g., `"ladder rungs"`, `"soft-plc fat"`, `"modbus safety"`) and `hydrate_top: 2` to inspect exact input schemas before invoking unfamiliar tools.
+   - Call `ispsoft_discover_tools` with a focused query such as `"ladder rungs"`. Pass `hydrate` with an array of returned tool names to inspect their input schemas.
    - Use `ispsoft_invoke` with `fields` projection and `compact: true` for single read/write operations.
    - Use `ispsoft_run_batch` or `ispsoft_execute_code` (QuickJS-WASM) when chaining 3+ dependent steps (e.g., compile -> start simulator -> force inputs -> assert outputs -> close simulator) so intermediate telemetry never bloats your context window.
    - If a response spills to an artifact ID, inspect slices via `ispsoft_read_artifact` instead of re-running the tool.

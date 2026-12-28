@@ -1,8 +1,14 @@
 {
   "name": "ispsoft-mcp",
-  "mcpName": "io.github.seniorhwan/ispsoft-mcp",
+  "mcpName": "io.github.seanjethro/ispsoft-mcp",
   "version": "1.2.0",
-  "description": "Zero-Trust OT MCP server for Delta ISPSoft PLCs (DVP/AS/AH): 5-tool progressive gateway (96% fewer tokens), Soft-PLC simulator, formal verification, and human-permit-gated Modbus TCP safety control plane",
+  "description": "MCP server for Delta ISPSoft PLC projects. Inspect ladder logic, simulate scans, find logic errors and export engineering PDFs without PLC hardware.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/seanjethro/ispsoftmcp.git"
+  },
+  "homepage": "https://github.com/seanjethro/ispsoftmcp#readme",
+  "bugs": "https://github.com/seanjethro/ispsoftmcp/issues",
   "license": "MIT",
   "type": "module",
   "main": "dist/server.js",
@@ -25,10 +31,13 @@
   },
   "keywords": [
     "mcp",
+    "mcp-server",
     "model-context-protocol",
     "plc",
     "delta",
     "ispsoft",
+    "delta-plc",
+    "ladder-logic",
     "modbus",
     "modbus-tcp",
     "iec-61131-3",
@@ -46,6 +55,7 @@
     "inspect": "npm run build && npx --yes @modelcontextprotocol/inspector node dist/stdio.js",
     "inspect:http": "npx --yes @modelcontextprotocol/inspector",
     "test": "tsx --test src/ispsoft/industrialMcp.test.ts src/ispsoft/simulatorDiagnostics.test.ts src/ispsoft/ispsoftFullFeatures.test.ts src/ispsoft/failureHardening.test.ts src/ispsoft/simVerification.test.ts src/ispsoft/endToEndAutomation.test.ts src/ispsoft/tokenOptimization.test.ts src/ispsoft/otSafetyControlPlane.test.ts src/ispsoft/mcp2026Compliance.test.ts src/ispsoft/projectPdfExporter.test.ts",
+    "example": "node examples/reset-check.mjs",
     "demo": "tsx scripts/demo.ts",
     "verify": "tsx scripts/verify.ts",
     "prepublishOnly": "npm run build && npm run lint && npm test"

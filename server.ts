@@ -316,8 +316,9 @@ function buildServerManifest(req: Request) {
         },
       },
       local_stdio: {
-        command: 'npx',
-        args: ['-y', 'ispsoft-mcp'],
+        // Run from the built checkout. Never advertise an unpublished package.
+        command: 'node',
+        args: ['dist/stdio.js'],
       },
     },
     capabilities: buildServerCapabilities(),

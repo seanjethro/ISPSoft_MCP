@@ -194,9 +194,9 @@ for (const file of allRuntimeFiles) {
     const llmsText = readRel('llms.txt');
     const readmeText = readRel('README.md');
     for (const [docName, text] of [['llms.txt', llmsText], ['README.md', readmeText]]) {
-      const staleMatches = [...text.matchAll(/\b(\d+)\s+underlying\s+PLC\s+tools\b|\bExposes\s+(\d+)\s+PLC\b/gi)];
+      const staleMatches = [...text.replaceAll('**', '').matchAll(/\b(\d+)\s+underlying\s+PLC\s+tools\b|\bExposes\s+(\d+)\s+PLC\b|\bfull catalog has (\d+) tools\b/gi)];
       for (const m of staleMatches) {
-        const cited = Number(m[1] ?? m[2]);
+        const cited = Number(m[1] ?? m[2] ?? m[3]);
         if (cited !== actualToolCount) {
           addViolation(
             'DOC_TOOL_COUNT_PARITY',

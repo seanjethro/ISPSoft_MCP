@@ -5510,7 +5510,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   // =========================================================================
   {
     name: 'ispsoft_discover_tools',
-    description: 'Search 97 Delta PLC & OT safety tools by keyword/domain. Pass hydrate:[names] to load full schemas on demand.',
+    description: 'Search Delta PLC tools by keyword or domain. Pass hydrate:[names] to request input schemas.',
     category: 'Token Gateway',
     inputSchema: {
       type: 'object',
@@ -5535,7 +5535,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'ispsoft_invoke',
-    description: 'Invoke any of the 97 ISPSoft PLC & OT safety tools with optional field projection, pagination, compaction, and token cap.',
+    description: 'Call a discovered ISPSoft tool with optional field selection, pagination, compaction, and token cap.',
     category: 'Token Gateway',
     inputSchema: {
       type: 'object',

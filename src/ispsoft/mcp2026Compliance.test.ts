@@ -37,7 +37,9 @@ test('MCP 2026-07-28 initialize negotiates all supported versions, returns enric
     assert.equal(typeof serverInfo.title, 'string');
     assert.equal(typeof serverInfo.description, 'string');
     const instructions = String(result.instructions ?? '');
-    assert.ok(instructions.includes(`${MCP_TOOLS.length} underlying PLC tools`), 'Instructions must cite live tool count');
+    const gatewayCount = getToolsForMode('gateway').length;
+    assert.ok(instructions.includes(`${MCP_TOOLS.length} tools, including ${gatewayCount} gateway tools`));
+    assert.ok(instructions.includes(`${MCP_TOOLS.length - gatewayCount} discoverable operations`));
     assert.ok(instructions.includes('ispsoft_propose_live_change'), 'Instructions must mention Zero-Trust OT proposal flow');
     assert.ok(!instructions.includes('94 underlying'), 'Stale 94-tool count must not appear');
   }
@@ -237,6 +239,11 @@ test('ispsoft://llms.txt resource, GET /llms.txt, and GET /.well-known/mcp/serve
     const llmsBody = await llmsHttp.text();
     assert.ok(llmsBody.includes('Zero-Trust OT'));
 
+    const manifestHttp = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(manifestHttp.status, 200);
+    const manifest = (await manifestHttp.json()) as { client_configs: { local_stdio: unknown } };
+    assert.deepEqual(manifest.client_configs.local_stdio, { command: 'node', args: ['dist/stdio.js'] });
+
     const cardHttp = await fetch(`http://127.0.0.1:${port}/.well-known/mcp/server-card.json`);
     assert.equal(cardHttp.status, 200);
     const card = (await cardHttp.json()) as Record<string, unknown>;
@@ -314,6 +321,9 @@ test('Official MCP Registry server.json, package.json mcpName, llms.txt, and Age
   const docPaths = [
     'llms.txt',
     'README.md',
+    'docs/clients.md',
+    'docs/live-io.md',
+    'examples/reset-check.mjs',
     'skills/delta-ispsoft-plc/SKILL.md',
     'skills/delta-ispsoft-plc/references/ot-safety-playbook.md',
     'skills/delta-ispsoft-plc/references/tool-recipes.md',
