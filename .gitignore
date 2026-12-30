@@ -25,3 +25,4 @@ workspace/*.bak
 .DS_Store
 *.log
 .testtmp/
+native/__pycache__/

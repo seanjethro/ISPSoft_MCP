@@ -48,6 +48,10 @@ jobs:
         run: |
           npm run example
           npm run replay
+          npm run verify:es2
+
+      - name: Check native worker diagnostic and recovery guards
+        run: python3 native/test_worker.py
 
       - name: Check generated client configurations
         run: python3 scripts/check-clients.py

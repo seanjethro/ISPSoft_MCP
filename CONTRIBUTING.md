@@ -24,11 +24,15 @@ npm test
 npm run verify
 npm run example
 npm run replay
+npm run verify:es2
+python3 native/test_worker.py
 npm run demo
 npm pack --dry-run
 ```
 
 The [verification harness](scripts/verify.ts) exercises the compiled stdio and HTTP servers, tool contracts, and PDF output. It reports when optional Ghostscript rendering is skipped. For PDF changes, render and inspect the affected pages as well. CI also runs `python3 scripts/check-clients.py` with Python 3.11+ to parse the generated TOML and JSON and start each server in isolation.
+
+For native compiler changes, also run the [Windows integration test](docs/native-ispsoft.md) on a disposable project. Keep vendor projects, local screenshots and recovery files private. CI checks the portable guards and the offline regression.
 
 ## Send a pull request
 

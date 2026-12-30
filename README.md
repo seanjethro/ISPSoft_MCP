@@ -79,7 +79,13 @@ For the exact scan sequence and editing instructions, use the [recorded prompt](
 | AS, including AS228T | Supported | Limited | Unqualified |
 | AH, including AHCPU500 | Supported | Limited | Unqualified |
 
-The [model profiles](src/ispsoft/authoring.ts) define the supported variants. Ask your client to read `ispsoft://models`. Instruction coverage varies. Native ISPSoft checks require a Windows host. **The offline checks cannot qualify a download to a physical PLC.**
+The [model profiles](src/ispsoft/authoring.ts) define the supported variants. Ask your client to read `ispsoft://models`. Instruction coverage varies. The optional [native Check, Compile and ladder readback](docs/native-ispsoft.md) integration supports a limited ES2 ladder subset on Windows with ISPSoft 3.24. **The offline checks cannot qualify a download to a physical PLC.**
+
+### What counts as a pass?
+
+Run `npm run verify:es2` after building to compare a working reset with a disabled reset and one that requires X2 to be both on and off. The test checks scan results, acceptance failures, coverage, saved reports and protection against external edits. [See the verification limits](docs/live-io.md).
+
+For automated reviews, use `offline_verification_passed` from `ispsoft_autonomous_verify_loop`. Supply acceptance tests for your application. A skipped stage or missed coverage target blocks a pass. All generated handovers require separate field approval.
 
 ## What you can do
 

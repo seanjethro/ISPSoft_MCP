@@ -336,13 +336,18 @@ export interface CommissioningPackInput {
   output_dir?: string;
   static_proof?: DeepStaticProofReport;
   fuzz_report?: AdversarialFuzzReport;
-  fat_summary?: { passed: number; failed: number; total: number; coverage_pct?: number };
+  fat_summary?: { project_content_hash: string; passed: number; failed: number; total: number; coverage_pct?: number };
   cause_effect_rows?: Array<{ id: string; cause: string; effect_tag: string; action: string; description?: string }>;
   include_pdf_dossier?: boolean;
 }
 
 export function generateCommissioningHandoverPack(input: CommissioningPackInput) {
   const inv = extractProjectTagInventory(input.project_path);
+  for (const report of [input.static_proof, input.fuzz_report, input.fat_summary]) {
+    if (report && report.project_content_hash !== inv.project_content_hash) {
+      throw new Error('Handover evidence belongs to a different project version. Repeat verification.');
+    }
+  }
   const hash8 = inv.project_content_hash.replace(/^(?:[^:]+:)+/, '').slice(0, 8);
   const outDir = input.output_dir?.trim()
     ? normalizeVirtualPath(input.output_dir)
@@ -434,18 +439,21 @@ export function generateCommissioningHandoverPack(input: CommissioningPackInput)
 
   // 5. Traceable HTML Commissioning Certificate (strictly HTML-escaped!)
   const proofStatus = input.static_proof ? input.static_proof.verdict : 'NOT_RUN';
-  const fuzzStatus = input.fuzz_report
+  const fuzzStatus = input.fuzz_report?.scenarios_executed
     ? input.fuzz_report.survived_all
       ? `PASS (${input.fuzz_report.scenarios_passed}/${input.fuzz_report.scenarios_executed})`
       : `FAIL (${input.fuzz_report.scenarios_failed} counterexample(s))`
     : 'NOT_RUN';
-  const fatText = input.fat_summary
-    ? `${input.fat_summary.passed}/${input.fat_summary.total} PASSED${input.fat_summary.coverage_pct !== undefined ? ` (Coverage ${input.fat_summary.coverage_pct}%)` : ''}`
+  const fatText = input.fat_summary?.total
+    ? `${input.fat_summary.passed}/${input.fat_summary.total} ${input.fat_summary.failed ? 'FAILED' : 'PASSED'}${input.fat_summary.coverage_pct !== undefined ? ` (Coverage ${input.fat_summary.coverage_pct}%)` : ''}`
     : 'NOT_RUN';
-  const overallReady =
-    (!input.static_proof || input.static_proof.verdict !== 'FAILED') &&
-    (!input.fuzz_report || input.fuzz_report.survived_all) &&
-    (!input.fat_summary || input.fat_summary.failed === 0);
+  const failed = proofStatus === 'FAILED' || input.fuzz_report?.survived_all === false ||
+    (input.fat_summary?.failed ?? 0) > 0;
+  const complete = !!input.static_proof && input.fuzz_report?.project_path === inv.project_path &&
+    input.fuzz_report.scenarios_executed > 0 &&
+    input.fuzz_report.scenarios_passed === input.fuzz_report.scenarios_executed &&
+    !!input.fat_summary?.total && input.fat_summary.passed === input.fat_summary.total;
+  const offlineStatus = failed ? 'FAILED' : complete ? 'PASSED' : 'INCOMPLETE';
 
   const certHtml = `<!DOCTYPE html>
 <html lang="en">
@@ -455,7 +463,7 @@ export function generateCommissioningHandoverPack(input: CommissioningPackInput)
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #111827; margin: 32px; line-height: 1.5; }
   h1 { border-bottom: 2px solid #0f172a; padding-bottom: 8px; }
-  .badge { display: inline-block; padding: 4px 10px; font-weight: 700; border-radius: 4px; color: #fff; background: ${overallReady ? '#15803d' : '#b91c1c'}; }
+  .badge { display: inline-block; padding: 4px 10px; font-weight: 700; border-radius: 4px; color: #fff; background: #923d12; }
   table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 13px; }
   th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }
   th { background: #f1f5f9; }
@@ -464,7 +472,8 @@ export function generateCommissioningHandoverPack(input: CommissioningPackInput)
 </head>
 <body>
   <h1>Delta PLC Commissioning Handover Certificate</h1>
-  <p><span class="badge">${overallReady ? 'READY FOR FIELD COMMISSIONING' : 'HOLD - VERIFICATION DEFECTS OPEN'}</span></p>
+  <p><span class="badge">HOLD - FIELD APPROVAL REQUIRED</span></p>
+  <p>Offline verification ${offlineStatus}. No physical commissioning or PLC download was verified.</p>
   <table>
     <tr><th>Project</th><td>${escapeHtml(inv.project_name)} (<code>${escapeHtml(inv.project_path)}</code>)</td></tr>
     <tr><th>Controller Model</th><td>${escapeHtml(inv.model)}</td></tr>
@@ -475,7 +484,7 @@ export function generateCommissioningHandoverPack(input: CommissioningPackInput)
     <tr><th>Deep Static Formal Proofs</th><td>${escapeHtml(proofStatus)}</td></tr>
     <tr><th>Adversarial Fault Fuzzing</th><td>${escapeHtml(fuzzStatus)}</td></tr>
     <tr><th>Automated FAT Suite</th><td>${escapeHtml(fatText)}</td></tr>
-    <tr><th>Notes</th><td>${escapeHtml(input.notes || 'Generated from verified headless Soft-PLC pipeline.')}</td></tr>
+    <tr><th>Notes</th><td>${escapeHtml(input.notes || 'Review the recorded checks and any missing evidence before field work.')}</td></tr>
   </table>
   <h2>I/O Loop-Check Summary (${ioTags.length} Physical Point(s))</h2>
   <table>
@@ -526,7 +535,8 @@ export function generateCommissioningHandoverPack(input: CommissioningPackInput)
     project_path: inv.project_path,
     project_content_hash: inv.project_content_hash,
     model: inv.model,
-    ready_for_field_commissioning: overallReady,
+    offline_verification: offlineStatus,
+    ready_for_field_commissioning: false,
     counts: {
       total_tags: inv.tags.length,
       physical_io_loops: ioTags.length,
@@ -549,7 +559,8 @@ export function generateCommissioningHandoverPack(input: CommissioningPackInput)
     output_dir: outDir,
     manifest_path: manifestPath,
     project_content_hash: inv.project_content_hash,
-    ready_for_field_commissioning: overallReady,
+    offline_verification: offlineStatus,
+    ready_for_field_commissioning: false,
     files: { ...files, handover_manifest: manifestPath },
     counts: manifest.counts,
   };

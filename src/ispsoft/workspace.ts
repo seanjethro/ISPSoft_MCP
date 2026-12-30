@@ -56,7 +56,36 @@ function virtualToDiskPath(virtualKey: string): string {
   return resolved;
 }
 
-function persistFileAtomic(virtualKey: string, data: Buffer): void {
+// A second editor can save, add or remove a file without notifying this process.
+// Never use timestamps or the startup inventory as a content precondition.
+function refreshFile(key: string): Buffer | undefined {
+  const filename = virtualToDiskPath(key);
+  const root = getDiskWorkspaceRoot();
+  for (let dir = path.dirname(filename); dir !== root && dir.startsWith(root + path.sep); dir = path.dirname(dir)) {
+    if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new FileTransformError('Workspace links are not supported');
+    }
+  }
+  const stat = fs.lstatSync(filename, { throwIfNoEntry: false });
+  const old = files.get(key);
+  if (!stat) {
+    if (old) cachedTotalBytes -= old.length;
+    files.delete(key);
+    metaCache.delete(key);
+    return;
+  }
+  if (!stat.isFile() || stat.size > MAX_FILE_BYTES) throw new FileTransformError('Invalid workspace file or size');
+  const bytes = fs.readFileSync(filename);
+  if (!old?.equals(bytes)) {
+    assertWorkspaceQuota(key, bytes.length);
+    cachedTotalBytes += bytes.length - (old?.length ?? 0);
+    files.set(key, bytes);
+    metaCache.delete(key);
+  }
+  return bytes;
+}
+
+function persistFileAtomic(virtualKey: string, data: Buffer, expected?: Buffer): void {
   if (virtualKey === DEFAULT_WORK_DIR) {
     throw new FileTransformError(`Cannot write a file directly at workspace root ${DEFAULT_WORK_DIR}`);
   }
@@ -65,8 +94,15 @@ function persistFileAtomic(virtualKey: string, data: Buffer): void {
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = path.join(dir, `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   try {
-    fs.writeFileSync(tmpPath, data);
-    fs.renameSync(tmpPath, diskPath);
+    fs.writeFileSync(tmpPath, data, { flag: 'wx' });
+    if (expected) {
+      if (!refreshFile(virtualKey)?.equals(expected)) throw new FileTransformError('File changed before replacement');
+      fs.renameSync(tmpPath, diskPath);
+    } else {
+      // Publish a new candidate without overwriting a file created since validation.
+      fs.linkSync(tmpPath, diskPath);
+      fs.unlinkSync(tmpPath);
+    }
   } catch (err) {
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
@@ -93,17 +129,6 @@ export function decodeStrictBase64(b64: string, maxDecodedBytes = MAX_FILE_BYTES
   return Buffer.from(compact, 'base64');
 }
 
-function removeFileFromDisk(virtualKey: string): void {
-  try {
-    const diskPath = virtualToDiskPath(virtualKey);
-    if (fs.existsSync(diskPath) && fs.statSync(diskPath).isFile()) {
-      fs.unlinkSync(diskPath);
-    }
-  } catch {
-    // ignore cleanup errors if already removed
-  }
-}
-
 function totalWorkspaceBytes(excludeKey?: string): number {
   if (!excludeKey) return cachedTotalBytes;
   const existing = files.get(excludeKey);
@@ -120,10 +145,10 @@ function assertWorkspaceQuota(targetKey: string, nextBytes: number): void {
   }
 }
 
-function setWorkspaceFile(virtualKey: string, data: Buffer): void {
+function setWorkspaceFile(virtualKey: string, data: Buffer, expected?: Buffer): void {
   assertWorkspaceQuota(virtualKey, data.length);
   const copy = Buffer.from(data);
-  persistFileAtomic(virtualKey, copy);
+  persistFileAtomic(virtualKey, copy, expected);
   const prev = files.get(virtualKey);
   cachedTotalBytes += copy.length - (prev ? prev.length : 0);
   files.set(virtualKey, copy);
@@ -131,37 +156,42 @@ function setWorkspaceFile(virtualKey: string, data: Buffer): void {
 }
 
 function deleteWorkspaceFileInternal(virtualKey: string): boolean {
+  const prev = refreshFile(virtualKey);
+  if (!prev) return false;
+  fs.unlinkSync(virtualToDiskPath(virtualKey));
   metaCache.delete(virtualKey);
-  const prev = files.get(virtualKey);
-  const existed = files.delete(virtualKey);
-  if (prev) cachedTotalBytes = Math.max(0, cachedTotalBytes - prev.length);
-  removeFileFromDisk(virtualKey);
-  return existed;
+  cachedTotalBytes -= prev.length;
+  return files.delete(virtualKey);
 }
 
-function scanDiskWorkspace(dir: string, root: string): void {
-  if (!fs.existsSync(dir)) return;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.tmp-')) continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      scanDiskWorkspace(full, root);
-    } else if (entry.isFile()) {
-      const relPosix = path.relative(root, full).split(path.sep).join('/');
-      const vKey = `${DEFAULT_WORK_DIR}/${relPosix}`;
-      try {
-        const stat = fs.statSync(full);
-        if (stat.size <= MAX_FILE_BYTES && files.size < MAX_WORKSPACE_FILES) {
-          const buf = fs.readFileSync(full);
-          const prev = files.get(vKey);
-          cachedTotalBytes += buf.length - (prev ? prev.length : 0);
-          files.set(vKey, buf);
+// Refresh the inventory on listing too. Reuse file contents until a caller
+// actually needs bytes, at which point refreshFile always reads the disk.
+function refreshInventory(): void {
+  const root = getDiskWorkspaceRoot();
+  const inventory = new Map<string, number>();
+  function visit(dir: string) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.tmp-') || entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(full);
+      else if (entry.isFile()) {
+        const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+        if (stat?.isFile() && stat.size <= MAX_FILE_BYTES) {
+          const rel = path.relative(root, full).split(path.sep).join('/');
+          inventory.set(DEFAULT_WORK_DIR + '/' + rel, stat.size);
         }
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
-        throw err;
       }
     }
+  }
+  if (fs.existsSync(root)) visit(root);
+  for (const [key, old] of files) {
+    if (inventory.has(key)) continue;
+    files.delete(key);
+    metaCache.delete(key);
+    cachedTotalBytes -= old.length;
+  }
+  for (const [key, size] of inventory) {
+    if (files.get(key)?.length !== size) refreshFile(key);
   }
 }
 
@@ -173,6 +203,7 @@ export function resetWorkspaceMemoryCacheForTests(): void {
 }
 
 export function getWorkspaceStorageStats() {
+  refreshInventory();
   const totalBytes = totalWorkspaceBytes();
   return {
     work_dir: DEFAULT_WORK_DIR,
@@ -186,12 +217,12 @@ export function getWorkspaceStorageStats() {
 }
 
 export function hasFile(filePath: string): boolean {
-  return files.has(normalizeVirtualPath(filePath));
+  return !!refreshFile(normalizeVirtualPath(filePath));
 }
 
 export function readFileBuffer(filePath: string): Buffer {
   const key = normalizeVirtualPath(filePath);
-  const data = files.get(key);
+  const data = refreshFile(key);
   if (!data) {
     throw new FileTransformError(`File not found in workspace: ${key}`);
   }
@@ -209,10 +240,11 @@ export function writeFileBuffer(filePath: string, data: Buffer, allowOverwrite =
   if (key === DEFAULT_WORK_DIR) {
     throw new FileTransformError(`Path must name a file inside ${DEFAULT_WORK_DIR}, not the root directory itself`);
   }
-  if (!allowOverwrite && files.has(key)) {
+  const current = refreshFile(key);
+  if (!allowOverwrite && current) {
     throw new FileTransformError(`Output must be a new path; overwrites are not supported (${key})`);
   }
-  setWorkspaceFile(key, data);
+  setWorkspaceFile(key, data, current);
   return key;
 }
 
@@ -233,7 +265,7 @@ export function copyOrMoveWorkspaceFile(srcPath: string, dstPath: string, move =
   const data = readFileBuffer(srcKey);
   writeFileBuffer(dstKey, data, overwrite);
   const srcIni = srcKey.replace(/\.[^.]+$/, '.ini');
-  if (files.has(srcIni)) {
+  if (hasFile(srcIni)) {
     const dstIni = dstKey.replace(/\.[^.]+$/, '.ini');
     writeFileBuffer(dstIni, readFileBuffer(srcIni), overwrite);
     if (move) deleteWorkspaceFileInternal(srcIni);
@@ -257,6 +289,7 @@ export function cleanupWorkspaceBackups(prefix = ''): { removed: string[]; remai
 }
 
 export function listAllFiles(prefix = ''): string[] {
+  refreshInventory();
   const normPrefix = prefix.trim() ? normalizeVirtualPath(prefix) : '';
   return [...files.keys()]
     .filter((k) => !normPrefix || k === normPrefix || k.startsWith(`${normPrefix}/`))
@@ -281,7 +314,7 @@ export function artifactPath(stem: string, suffix: string): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   let candidate = `${DEFAULT_WORK_DIR}/${cleanStem}-${stamp}${suffix}`;
   let idx = 1;
-  while (files.has(candidate)) {
+  while (hasFile(candidate)) {
     candidate = `${DEFAULT_WORK_DIR}/${cleanStem}-${stamp}-${idx}${suffix}`;
     idx++;
   }
@@ -300,16 +333,17 @@ export function writeProjectCandidateAndBackup(
   candidateCompanion: string | null;
 } {
   const srcKey = normalizeVirtualPath(sourcePath);
+  if (!readFileBuffer(srcKey).equals(originalBytes)) throw new FileTransformError('Source changed since validation');
   if (inPlace) {
     const parsedSrc = path.posix.parse(srcKey);
     const backupKey = path.posix.join(parsedSrc.dir, `${parsedSrc.name}.latest.before${parsedSrc.ext}`);
-    setWorkspaceFile(backupKey, originalBytes);
-    setWorkspaceFile(srcKey, candidateBytes);
+    writeFileBuffer(backupKey, originalBytes, true);
+    setWorkspaceFile(srcKey, candidateBytes, originalBytes);
     const companionSrc = srcKey.replace(/\.[^.]+$/, '.ini');
     return {
       target: srcKey,
       backup: backupKey,
-      candidateCompanion: files.has(companionSrc) ? companionSrc : null,
+      candidateCompanion: hasFile(companionSrc) ? companionSrc : null,
     };
   }
 
@@ -317,22 +351,22 @@ export function writeProjectCandidateAndBackup(
   if (srcKey === tgtKey) {
     throw new FileTransformError('Original input cannot be overwritten unless in_place=true');
   }
-  if (files.has(tgtKey)) {
+  if (hasFile(tgtKey)) {
     throw new FileTransformError(`Candidate target already exists: ${tgtKey}`);
   }
   const parsedTarget = path.posix.parse(tgtKey);
   const backupKey = path.posix.join(parsedTarget.dir, `${parsedTarget.name}.before${parsedTarget.ext}`);
-  if (files.has(backupKey)) {
+  if (hasFile(backupKey)) {
     throw new FileTransformError(`Backup target already exists: ${backupKey}`);
   }
 
   const companionSrc = srcKey.replace(/\.[^.]+$/, '.ini');
-  const companionBytes = files.get(companionSrc);
+  const companionBytes = refreshFile(companionSrc);
   let candidateCompanion: string | null = null;
   if (companionBytes) {
     const compTarget = path.posix.join(parsedTarget.dir, `${parsedTarget.name}.ini`);
     const compBackup = path.posix.join(parsedTarget.dir, `${parsedTarget.name}.before.ini`);
-    if (files.has(compTarget) || files.has(compBackup)) {
+    if (hasFile(compTarget) || hasFile(compBackup)) {
       throw new FileTransformError('Companion target or backup already exists');
     }
     setWorkspaceFile(compBackup, companionBytes);
@@ -362,7 +396,7 @@ export function seedDefaultWorkspace(): void {
   }
   const diskRoot = getDiskWorkspaceRoot();
   fs.mkdirSync(diskRoot, { recursive: true });
-  scanDiskWorkspace(diskRoot, diskRoot);
+  refreshInventory();
   diskLoaded = true;
 
   const hasEs2 = files.has('/workspace/sample_es2.isp');
@@ -627,7 +661,7 @@ export function seedDefaultWorkspace(): void {
     const es2Bytes = buildEs2V8Container(sampleEs2Source);
     decodeContainer(es2Bytes);
     setWorkspaceFile('/workspace/sample_es2.isp', es2Bytes);
-    setWorkspaceFile('/workspace/sample_es2.ini', Buffer.from('[PRJ_DATA]\r\nDEVICE_TYPE=1\r\nCOMM_DRIVER=ES2_SIM\r\nSTATION_ADDR=1\r\n', 'ascii'));
+    if (!hasFile('/workspace/sample_es2.ini')) setWorkspaceFile('/workspace/sample_es2.ini', Buffer.from('[PRJ_DATA]\r\nDEVICE_TYPE=1\r\nCOMM_DRIVER=ES2_SIM\r\nSTATION_ADDR=1\r\n', 'ascii'));
   }
 
   const sampleAsSource = [

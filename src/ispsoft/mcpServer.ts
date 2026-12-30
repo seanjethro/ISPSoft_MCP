@@ -435,7 +435,7 @@ export function buildPromptMessages(name: string, args: Record<string, unknown>)
               `Deliver end-to-end PLC automation for ${projectName} (${model}):`,
               `1. Inspect standard verified Function Blocks via ispsoft_standard_fb_library.`,
               `2. Compile the I/O list, retain variables, equipment FB instances, and Cause & Effect interlock matrix via ispsoft_compile_machine_spec.`,
-              `3. Run ispsoft_autonomous_verify_loop (with run_adversarial_fuzz=true, run_power_cycle_retain_audit=true). Patch any CRITICAL/HIGH defects and repeat until ready_for_field_commissioning=true.`,
+              `3. Run ispsoft_autonomous_verify_loop (with run_adversarial_fuzz=true, run_power_cycle_retain_audit=true). Use project-specific acceptance tests, resolve blockers and check offline_verification_passed. Field approval requires separate review.`,
               `4. Optionally expose the verified Soft-PLC via ispsoft_sim_modbus_tcp_server for HMI/SCADA testing or audit a live Ethernet PLC in read-only mode via ispsoft_modbus_tcp_client.`,
               `5. Export DOPSoft/OPC-UA tags, I/O loop-check sheet, alarm matrix, retain recipe, and hash-bound commissioning certificate via ispsoft_generate_commissioning_pack.`,
             ].join('\n'),

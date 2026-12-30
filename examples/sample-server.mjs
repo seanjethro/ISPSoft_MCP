@@ -7,13 +7,14 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-export async function withSampleServer(run) {
+export async function withSampleServer(run, { native = false } = {}) {
   // A new working directory gives every run the original sample and separate safety state.
   const dir = mkdtempSync(join(tmpdir(), 'ispsoft-example-'));
   const server = spawn(process.execPath, [fileURLToPath(new URL('../dist/stdio.js', import.meta.url))], {
     cwd: dir,
     env: {
       ...process.env,
+      ISPSOFT_NATIVE_ENABLED: String(native),
       ISPSOFT_WORK_DIR: join(dir, 'workspace'),
       ISPSOFT_OT_SAFETY_DIR: join(dir, 'safety'),
       ISPSOFT_LIVE_PLC_WRITES_ENABLED: 'false',
@@ -22,7 +23,7 @@ export async function withSampleServer(run) {
       ISPSOFT_MCP_MAX_RESPONSE_TOKENS: '12000',
     },
     stdio: ['pipe', 'pipe', 'inherit'],
-    timeout: 30000,
+    timeout: native ? 480000 : 30000,
   });
   const closed = once(server, 'close');
   const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();

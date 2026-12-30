@@ -1043,6 +1043,18 @@ const WRITE_LAST_OPS = new Set([
 const WRITE_FIRST_OPS = new Set(['TMR', 'CNT', 'DCNT']);
 const WRITE_ALL_OPS = new Set(['ZRST', 'XCH']);
 
+// Match the simulator's fallback to active programs when no tasks are defined.
+export function isActivePou(body: string, tasks: TaskConfig[]): boolean {
+  if (propertyValue(body, 'P_Active')?.trim().toUpperCase() === 'FALSE') return false;
+  if (!tasks.length || (propertyValue(body, 'P_type') ?? '0') !== '0') return true;
+  const name = propertyValue(body, 'P_Name');
+  return tasks.some(t => t.active && t.program === name);
+}
+
+export function isActiveNetwork(body: string): boolean {
+  return propertyValue(body, 'NET_ACTIVE')?.trim().toUpperCase() !== 'FALSE';
+}
+
 // Track original project lines even when skipping declarations and disabled
 // logic, or when several diagram pins share a serialized line.
 export function extractActiveProjectRefs(source: string) {
@@ -1062,12 +1074,13 @@ export function extractActiveProjectRefs(source: string) {
     token => token.replace(/[^\n]/g, ' '),
   );
 
+  const tasks = readTasks(source);
   for (const pou of sections(source, 'POU')) {
-    if (propertyValue(pou.inner, 'P_Active')?.trim().toUpperCase() === 'FALSE') continue;
+    if (!isActivePou(pou.inner, tasks)) continue;
     const lang = langCodeToName(propertyValue(pou.inner, 'P_Lang'));
     if (lang === 'LD') {
       for (const net of ldNetworkMatches(pou.inner)) {
-        if (propertyValue(net.inner, 'NET_ACTIVE')?.trim().toUpperCase() === 'FALSE') continue;
+        if (!isActiveNetwork(net.inner)) continue;
         const base = pou.innerStart + net.innerStart;
         // TYPE can follow the operands. 12 is a destination list, 13/15/16
         // are coils. Timer/counter instructions store their target in pin 1.
@@ -1638,7 +1651,7 @@ export function staticCheckAndCompileProject(container: IspContainer) {
     }
   }
   if (tasks.length === 0) {
-    warnings.push({ scope: 'TASK', message: 'No TASK entries found; POUs will not be cyclically scheduled.' });
+    warnings.push({ scope: 'TASK', message: 'No TASK entries found. The simulator runs active programs in source order.' });
   }
 
   const sysVars = sections(text, 'SYSTEM_VAR');
@@ -1658,6 +1671,7 @@ export function staticCheckAndCompileProject(container: IspContainer) {
   let totalInstructions = 0;
 
   for (const [name, { lang, body }] of pouMap.entries()) {
+    const scheduled = isActivePou(body, tasks);
     const localVars = sections(body, 'LOCAL_VAR');
     if (localVars.length > 0) {
       const parsedVars = parseLocalVariables(localVars[0].inner);
@@ -1688,7 +1702,7 @@ export function staticCheckAndCompileProject(container: IspContainer) {
           errors.push({ scope: `POU:${name}:Net${netNum}`, message: err });
         }
         const parsedNet = parseLdNetwork(rawNet);
-        for (const node of parsedNet.outlink_nodes) {
+        for (const node of scheduled && isActiveNetwork(rawNet) ? parsedNet.outlink_nodes : []) {
           if (node.fields.TYPE === '13' && node.fields.DEV_NAME) {
             const dev = node.fields.DEV_NAME.toUpperCase();
             if (!coilWrites.has(dev)) coilWrites.set(dev, []);
@@ -1759,7 +1773,7 @@ export function staticCheckAndCompileProject(container: IspContainer) {
       try {
         const ins = parseIl(code);
         totalInstructions += ins.length;
-        for (const [opCode, ops] of ins) {
+        for (const [opCode, ops] of scheduled ? ins : []) {
           if (opCode === 'OUT' && ops[0]) {
             const dev = ops[0].toUpperCase();
             if (!coilWrites.has(dev)) coilWrites.set(dev, []);
@@ -1861,7 +1875,7 @@ export function auditProjectDeep(container: IspContainer) {
     const pType = propertyValue(pou.inner, 'P_type') ?? '0';
     const active = (propertyValue(pou.inner, 'P_Active') ?? 'TRUE').trim().toUpperCase() !== 'FALSE';
     if (!active) inactivePous.push(name);
-    if (pType === '0' && !scheduledPrograms.has(name)) unscheduledPrgs.push(name);
+    if (pType === '0' && tasks.length && !scheduledPrograms.has(name)) unscheduledPrgs.push(name);
 
     const lv = sections(pou.inner, 'LOCAL_VAR')[0];
     if (lv) {
@@ -1872,12 +1886,11 @@ export function auditProjectDeep(container: IspContainer) {
 
     if (lang === '1') {
       ldNetworks(pou.inner).forEach((raw, idx) => {
-        const pn = parseLdNetwork(raw);
-        if ((pn.properties.NET_ACTIVE ?? 'TRUE').toUpperCase() === 'FALSE') {
-          disabledRungs.push({ pou: name, network_index: idx + 1 });
-        }
-        codeParts.push(raw);
+        if (!isActiveNetwork(raw)) disabledRungs.push({ pou: name, network_index: idx + 1 });
+        else if (isActivePou(pou.inner, tasks)) codeParts.push(raw);
       });
+    } else if (!isActivePou(pou.inner, tasks)) {
+      continue;
     } else if (lang === '4') {
       codeParts.push(sections(pou.inner, 'SFC_BODY')[0]?.inner ?? '');
     } else if (lang === '5') {
@@ -1888,7 +1901,7 @@ export function auditProjectDeep(container: IspContainer) {
   }
 
   const combinedCode = codeParts.join('\n');
-  const refs = extractCrossRefsFromText(combinedCode);
+  const refs = extractActiveProjectRefs(text);
   const floatingContacts = refs
     .filter((r) => r.read_count > 0 && r.write_count === 0 && !/^(X\d+|M10\d\d)$/.test(r.address))
     .map((r) => r.address);

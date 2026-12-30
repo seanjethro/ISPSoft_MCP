@@ -4,6 +4,8 @@ import {
   MODEL_PROFILES,
   exportProjectBundle,
   extractActiveProjectRefs,
+  isActivePou,
+  readTasks,
   resolveModel,
 } from './authoring.js';
 import { extractProjectTagInventory } from './commissioningPack.js';
@@ -404,6 +406,7 @@ export function generateProjectPdfBuffer(
   const rawPouSections = sections(source, 'POU');
   const rungsByPouIndex = new Map<number, StructuredLadderRung[]>();
   let totalLadderRungs = 0;
+  const activeTasks = readTasks(source);
   const outCoilOccurrences = new Map<string, string[]>();
 
   bundle.pous.forEach((pou, idx) => {
@@ -419,8 +422,9 @@ export function generateProjectPdfBuffer(
     const parsedRungs = rawNets.map((netBody, rIdx) =>
       parseStructuredLadderRung(netBody, rIdx, bundle.device_comments),
     );
+    const scheduled = isActivePou(rawBody, activeTasks);
     for (const r of parsedRungs) {
-      if (!r.active) continue;
+      if (!scheduled || !r.active) continue;
       for (const out of r.outputs) {
         if (out.kind === 'coil' && out.coilType === 'OUT' && out.device) {
           const dev = out.device.toUpperCase();

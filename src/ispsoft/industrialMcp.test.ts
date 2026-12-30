@@ -168,7 +168,8 @@ test('all MCP_TOOLS have consistent schemas, annotations, and bounded validation
 
   const compileTool = annotated.find((t) => t.name === 'ispsoft_compile_and_check');
   const analyzeTool = annotated.find((t) => t.name === 'ispsoft_analyze_source');
-  assert.equal(compileTool?.annotations.readOnlyHint, true);
+  assert.equal(compileTool?.annotations.readOnlyHint, false);
+  assert.equal(compileTool?.annotations.openWorldHint, true);
   assert.equal(analyzeTool?.annotations.readOnlyHint, true);
 
   const badDiag = executeMcpTool('ispsoft_sim_diagnostics', { session_id: 'sim-1', sample_cycles: -5, slow_threshold_ms: 0 });

@@ -415,12 +415,12 @@ export function buildNet(nid: number, net: IlNet): string[] {
   const out: string[] = [];
   let nOut = 0;
 
-  let seriesCols = 0;
   let pendingOr = 0;
 
   const flushOr = () => {
     if (pendingOr > 0) {
-      root.push(...buildNode(T_LNK_OR, null, [Math.max(1, seriesCols), pendingOr]));
+      // ISPSoft stores branch count and extra parallel legs, independent of series width.
+      root.push(...buildNode(T_LNK_OR, null, [pendingOr + 1, pendingOr]));
       pendingOr = 0;
     }
   };
@@ -440,18 +440,15 @@ export function buildNet(nid: number, net: IlNet): string[] {
     if (mn in CONTACT_LD) {
       flushOr();
       root.push(...buildNode(CONTACT_LD[mn], ops[0]));
-      seriesCols = 1;
     } else if (mn in CONTACT_AND) {
       flushOr();
       root.push(...buildNode(CONTACT_AND[mn], ops[0]));
-      seriesCols += 1;
     } else if (mn in CONTACT_OR) {
       root.push(...buildNode(CONTACT_OR[mn], ops[0]));
       pendingOr += 1;
     } else if (mn in CMP_SYMB) {
       flushOr();
       root.push(...cmpNode(CMP_SYMB[mn], ops));
-      seriesCols += 1;
     } else {
       throw new Error(`Unhandled input instruction: ${mn} ${ops.join(' ')}`);
     }

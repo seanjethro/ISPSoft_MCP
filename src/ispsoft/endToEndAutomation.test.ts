@@ -480,11 +480,13 @@ test('Pillar 4 & 5: HMI/SCADA exports, CSV formula guard, HTML escaping, and sin
   }) as {
     success: boolean;
     ready_for_field_commissioning: boolean;
+    offline_verification_passed: boolean;
     blocking_defect_count: number;
     handover_pack?: { files: { commissioning_certificate_html: string; io_loop_check_sheet: string; retain_backup_recipe: string } };
   };
   assert.equal(verifyRes.success, true);
-  assert.equal(verifyRes.ready_for_field_commissioning, true);
+  assert.equal(verifyRes.ready_for_field_commissioning, false);
+  assert.equal(verifyRes.offline_verification_passed, true);
   assert.equal(verifyRes.blocking_defect_count, 0);
   assert.ok(verifyRes.handover_pack);
   const certHtml = readFileBuffer(verifyRes.handover_pack!.files.commissioning_certificate_html).toString('utf8');

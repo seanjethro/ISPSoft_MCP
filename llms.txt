@@ -38,6 +38,11 @@ The full catalog has 103 tools. The five default gateway tools are included in t
 - `ispsoft://library/standard-fbs` — standard function blocks
 - `ispsoft://projects/{name}/overview` — project structure
 
+## Verification evidence
+
+- Use `ispsoft_autonomous_verify_loop` with a saved application-specific FAT suite. Inspect `offline_verification_passed`, actual scenario counts, coverage and defects. Missing evidence blocks an offline pass. Field approval is separate.
+- Check `ispsoft_get_capabilities` before using `ispsoft_compile_and_check`. The opt-in Windows integration supports a limited ES2 ladder subset in ISPSoft 3.24. Require `NATIVE_COMPILE_READBACK_VERIFIED` and review the diagnostics. Check alone cannot establish vendor compilation.
+
 ## Zero-Trust OT controls
 
 - Treat hardware access as separate from simulation. Offline checks do not establish vendor compilation, download readiness, or machine safety.

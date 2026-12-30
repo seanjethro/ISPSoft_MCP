@@ -951,7 +951,6 @@ const READ_ONLY_PREFIXES = [
   'ispsoft_project_',
   'ispsoft_diff_',
   'ispsoft_static_check_',
-  'ispsoft_compile_and_check',
   'ispsoft_analyze_',
   'ispsoft_map_',
   'ispsoft_parse_',
@@ -992,6 +991,7 @@ export function deriveToolAnnotations(name: string): ToolAnnotations {
   const destructive = !readOnly && (DESTRUCTIVE_NAMES.has(name) || name.includes('delete') || name.includes('write'));
   const idempotent = readOnly || name === 'ispsoft_sim_watch_table';
   const openWorld =
+    name === 'ispsoft_compile_and_check' ||
     name.startsWith('ispsoft_connect') ||
     name.startsWith('ispsoft_upload_from_plc') ||
     name.startsWith('ispsoft_runtime_') ||

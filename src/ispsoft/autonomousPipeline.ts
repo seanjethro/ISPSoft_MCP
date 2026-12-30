@@ -2,11 +2,11 @@ import {
   ActuatorFeedbackLoop,
   AnalogProcessLoop,
   FatSuiteDocument,
+  FatStepResult,
   PlantTwinPresetId,
 } from './simVerification.js';
 import {
   controlSimulator,
-  getSimCoverageReport,
   manageSimFatSuite,
   manageSimPlantTwin,
   manageSimSafetyInvariants,
@@ -21,7 +21,8 @@ import {
   runDeepStaticProofs,
 } from './formalVerify.js';
 import { generateCommissioningHandoverPack } from './commissioningPack.js';
-import { normalizeVirtualPath } from './workspace.js';
+import { normalizeVirtualPath, readFileBuffer } from './workspace.js';
+import { computeContentHash } from './limits.js';
 
 export interface AutonomousVerifyInput {
   project_path: string;
@@ -89,7 +90,7 @@ export function runAutonomousVerifyLoop(input: AutonomousVerifyInput) {
     total: number;
     passed: number;
     failed: number;
-    scenarios: Array<{ id: string; name: string; passed: boolean; error?: string }>;
+    scenarios: Array<{ id: string; name: string; passed: boolean; error?: string; failed_steps: FatStepResult[] }>;
   } = { total: 0, passed: 0, failed: 0, scenarios: [] };
   let coveragePct = 0;
   let warmRetainedCount = 0;
@@ -101,6 +102,7 @@ export function runAutonomousVerifyLoop(input: AutonomousVerifyInput) {
     const sess = startSimulatorSession(normPath, 50);
     const sid = sess.session_id;
     try {
+      if (sess.project_hash !== staticProof.project_content_hash) throw new Error('Project changed before FAT');
       if (input.plant_preset) {
         manageSimPlantTwin(sid, {
           action: 'load_preset',
@@ -135,27 +137,40 @@ export function runAutonomousVerifyLoop(input: AutonomousVerifyInput) {
         suite: input.fat_suite,
         suite_path: input.fat_suite_path,
         source: 'mcp',
-      }) as {
-        result?: {
-          passed?: boolean;
-          passed_scenarios?: number;
-          total_scenarios?: number;
-          scenarios?: Array<{ id: string; name: string; passed: boolean; steps?: Array<{ passed: boolean; error?: string }> }>;
-        };
-      };
-
-      const rawScenarios = fatRun.result?.scenarios ?? [];
+      });
+      const result = fatRun.result;
+      if (!result || result.project_hash !== staticProof.project_content_hash || !result.scenarios_total || result.scenarios_total !== result.scenario_results.length ||
+          result.scenario_results.some(s => !s.steps_total || s.step_results.length !== s.steps_total)) {
+        throw new Error('No FAT scenarios reported. Verification is incomplete.');
+      }
+      coveragePct = result.coverage_percent;
       fatResult = {
-        total: rawScenarios.length,
-        passed: rawScenarios.filter((s) => s.passed).length,
-        failed: rawScenarios.filter((s) => !s.passed).length,
-        scenarios: rawScenarios.map((s) => ({
-          id: s.id,
-          name: s.name,
-          passed: s.passed,
-          ...(s.steps?.find((st) => !st.passed)?.error ? { error: s.steps.find((st) => !st.passed)?.error } : {}),
-        })),
+        total: result.scenarios_total,
+        passed: result.scenarios_passed,
+        failed: result.scenarios_total - result.scenarios_passed,
+        scenarios: result.scenario_results.map((s) => {
+          const failed_steps = s.step_results.filter(item => !item.passed);
+          const [step] = failed_steps;
+          const error = step?.error || step?.mismatches?.map(
+            m => `${m.address} expected ${m.expected}, observed ${m.actual}`,
+          ).join(', ');
+          return { id: s.id, name: s.name, passed: s.passed, failed_steps, ...(error ? { error } : {}) };
+        }),
       };
+      if (result.passed !== (fatResult.failed === 0 && result.invariant_violations === 0) ||
+          !Number.isFinite(coveragePct) || fatResult.scenarios.some(s => s.passed && s.failed_steps.length) ||
+          fatResult.passed !== fatResult.scenarios.filter(s => s.passed).length) {
+        throw new Error('FAT result is inconsistent. Verification is incomplete.');
+      }
+      if (result.invariant_violations > 0) {
+        defects.push({
+          stage: 'FAT_SUITE', severity: 'CRITICAL', rule: 'FAT_INVARIANT_VIOLATION',
+          location: result.suite_id, symbol: result.suite_name,
+          message: String(result.invariant_violations) + ' safety invariant violations occurred during FAT.',
+          recommended_tool: 'ispsoft_apply_project_transaction',
+          remediation: 'Review the violations and repeat the acceptance tests after correcting the logic.',
+        });
+      }
 
       for (const sc of fatResult.scenarios) {
         if (!sc.passed) {
@@ -179,15 +194,11 @@ export function runAutonomousVerifyLoop(input: AutonomousVerifyInput) {
         coldResetCount = cold.audit.reset_count;
       }
 
-      const cov = getSimCoverageReport(sid, false) as {
-        summary?: { overall_pct?: number };
-      };
-      coveragePct = Number(cov.summary?.overall_pct ?? 0);
       const minCov = input.min_coverage_pct ?? 0;
       if (minCov > 0 && coveragePct < minCov) {
         defects.push({
           stage: 'COVERAGE',
-          severity: 'MEDIUM',
+          severity: 'HIGH',
           rule: 'LOW_COVERAGE',
           location: 'SIM_COVERAGE',
           symbol: `${coveragePct}%`,
@@ -260,11 +271,17 @@ export function runAutonomousVerifyLoop(input: AutonomousVerifyInput) {
   const rankedDefects: ActionableDefect[] = defects.map((d, idx) => ({ rank: idx + 1, ...d }));
 
   const blockingCount = rankedDefects.filter((d) => d.severity === 'CRITICAL' || d.severity === 'HIGH').length;
-  const readyForField = blockingCount === 0;
+  if (computeContentHash('isp', readFileBuffer(normPath)) !== staticProof.project_content_hash ||
+      (fuzzReport && fuzzReport.project_content_hash !== staticProof.project_content_hash)) {
+    throw new Error('Project changed during verification. Repeat all stages on one version.');
+  }
+  const complete = fatResult.total > 0 && !!fuzzReport?.scenarios_executed &&
+    auditVerdict !== 'NOT_RUN' && input.run_power_cycle_retain_audit !== false;
+  const offlinePassed = complete && auditVerdict !== 'FAIL' && !blockingCount && !!fuzzReport?.survived_all && fatResult.failed === 0;
 
-  // Stage 4: Optional auto-generation of complete commissioning handover pack when verified clean!
+  // Stage 4: Only a complete offline pass can produce an automatic handover.
   const handoverPack =
-    readyForField && input.generate_handover_on_pass
+    offlinePassed && input.generate_handover_on_pass
       ? generateCommissioningHandoverPack({
           project_path: normPath,
           engineer_name: input.engineer_name,
@@ -272,6 +289,7 @@ export function runAutonomousVerifyLoop(input: AutonomousVerifyInput) {
           static_proof: staticProof,
           fuzz_report: fuzzReport ?? undefined,
           fat_summary: {
+            project_content_hash: staticProof.project_content_hash,
             passed: fatResult.passed,
             failed: fatResult.failed,
             total: fatResult.total,
@@ -285,8 +303,10 @@ export function runAutonomousVerifyLoop(input: AutonomousVerifyInput) {
     project_path: normPath,
     project_content_hash: staticProof.project_content_hash,
     model: staticProof.model,
-    ready_for_field_commissioning: readyForField,
-    verdict: readyForField ? (rankedDefects.length === 0 ? 'VERIFIED_CLEAN' : 'VERIFIED_WITH_ADVISORIES') : 'DEFECTS_FOUND_HEAL_REQUIRED',
+    ready_for_field_commissioning: false,
+    offline_verification_passed: offlinePassed,
+    verdict: blockingCount ? 'DEFECTS_FOUND_HEAL_REQUIRED' : !complete ? 'VERIFICATION_INCOMPLETE'
+      : offlinePassed ? (rankedDefects.length ? 'OFFLINE_PASSED_WITH_ADVISORIES' : 'OFFLINE_PASSED') : 'OFFLINE_FAILED',
     blocking_defect_count: blockingCount,
     total_defect_count: rankedDefects.length,
     stages: {
@@ -304,6 +324,7 @@ export function runAutonomousVerifyLoop(input: AutonomousVerifyInput) {
           }
         : { skipped: true },
       power_cycle_retain: {
+        skipped: hasCompileBlockers || input.run_power_cycle_retain_audit === false,
         warm_retained_count: warmRetainedCount,
         cold_reset_count: coldResetCount,
       },
@@ -311,11 +332,10 @@ export function runAutonomousVerifyLoop(input: AutonomousVerifyInput) {
       pre_download_audit: auditVerdict,
     },
     defects: rankedDefects,
-    next_agent_action: readyForField
-      ? handoverPack
-        ? `Project passed all formal proof, FAT, and adversarial fuzzing gates. Commissioning handover pack written to ${handoverPack.output_dir}.`
-        : 'Project passed all verification gates! Call ispsoft_generate_commissioning_pack to export HMI/SCADA tags, I/O loop-check sheet, and hash-bound commissioning certificate.'
-      : `Heal the top ${blockingCount} blocking defect(s) listed in defects[] (starting with #1: ${rankedDefects[0]?.rule} at ${rankedDefects[0]?.location}), then re-run ispsoft_autonomous_verify_loop.`,
+    next_agent_action: offlinePassed
+      ? 'Offline checks passed. Review the tested scenarios before any field work.'
+      : blockingCount ? 'Resolve the blocking defects and repeat verification.'
+        : 'Complete all verification stages and review the results.',
     ...(handoverPack ? { handover_pack: handoverPack } : {}),
   };
 }

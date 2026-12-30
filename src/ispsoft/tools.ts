@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { nativeCapability, compileNative } from './nativeCompile.js';
 import {
   MODEL_PROFILES,
   PouLanguage,
@@ -247,6 +248,7 @@ export interface McpToolDef {
 const LIVE_WRITES_ENV = 'ISPSOFT_WRITES_ENABLED';
 
 function capabilityMatrix() {
+  const native = nativeCapability();
   const perProfile: Record<string, Record<string, unknown>> = {};
   for (const [name, profile] of Object.entries(MODEL_PROFILES)) {
     const langs = (profile.languages as string[]) ?? [];
@@ -263,7 +265,7 @@ function capabilityMatrix() {
       il_mpu_generation: profile.pou_exchange === 'MPU' ? 'QUALIFIED' : 'NOT_QUALIFIED',
       offline_static_check_and_compile: 'QUALIFIED',
       soft_plc_simulator_and_online_monitor: 'QUALIFIED_SIMULATOR',
-      native_windows_ide_compile_check: 'WINDOWS_HOST_REQUIRED',
+      native_windows_ide_compile_check: name === native.model ? native.status : 'NOT_QUALIFIED',
       plc_physical_hardware_io: 'NOT_QUALIFIED',
     };
   }
@@ -329,7 +331,7 @@ function capabilityMatrix() {
       features: ['forward_mapping', 'reverse_mapping', 'rtu_crc16_and_tcp_mbap_frame_planner'],
       device_io: 'NOT_RUN',
     },
-    native_windows_ide_automation: { status: process.platform === 'win32' ? 'AVAILABLE' : 'UNAVAILABLE_ON_LINUX' },
+    native_windows_ide_automation: native,
     physical_plc_connection: { status: 'NOT_QUALIFIED', write_guard: LIVE_WRITES_ENV },
   };
 }
@@ -2551,7 +2553,12 @@ export const MCP_TOOLS: McpToolDef[] = [
           [ENTRY_NAME]: encodeCodepage(`<POU>${c.newline}${verifiedPou.inner}${c.newline}</POU>`, c.encoding),
         });
         const { il: readbackIl } = mpuToIl(readbackPkg, c.encoding);
+        const executable = (il: string) => parseIl(il).filter(([op]) => op !== 'END');
+        if (JSON.stringify(executable(program)) !== JSON.stringify(executable(readbackIl))) {
+          throw new FileTransformError('Candidate instruction readback differs from requested program');
+        }
         const staticCheck = staticCheckAndCompileProject(verified);
+        if (!staticCheck.success) return { success: false, status: 'LD_PROGRAM_STATIC_CHECK_FAILED', static_check: staticCheck };
         if (args.dry_run) {
           return {
             success: true,
@@ -2569,9 +2576,12 @@ export const MCP_TOOLS: McpToolDef[] = [
           ? normalizeVirtualPath(args.output_path)
           : artifactPath(`${path.posix.parse(srcPath).name}-${pouName}-ld`, '.isp');
         const written = writeProjectCandidateAndBackup(srcPath, target, original, candidateBytes, Boolean(args.in_place));
+        if (!readFileBuffer(written.target).equals(candidateBytes) || !readFileBuffer(written.backup).equals(original)) {
+          return { success: false, status: 'SAVED_BYTES_MISMATCH', candidate: written.target, backup: written.backup };
+        }
         return {
-          success: staticCheck.success,
-          status: staticCheck.success ? 'LD_PROGRAM_STATIC_CHECK_READBACK_VERIFIED' : 'LD_PROGRAM_STATIC_CHECK_FAILED',
+          success: true,
+          status: 'LD_PROGRAM_STATIC_CHECK_READBACK_VERIFIED',
           model: canonical,
           pou_name: pouName,
           candidate: written.target,
@@ -2580,7 +2590,7 @@ export const MCP_TOOLS: McpToolDef[] = [
           readback_verified: true,
           semantic_readback_il: readbackIl,
           static_check: staticCheck,
-          vendor_compile: 'NOT_RUN (Linux container; offline IEC/DVP static check passed)',
+          vendor_compile: 'NOT_RUN',
           content_hash: computeContentHash('isp', candidateBytes),
           next_iteration_project: written.target,
         };
@@ -2945,14 +2955,14 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'ispsoft_compile_and_check',
-    description: 'Run static Check/Compile on a project (Windows native GUI OCR compile is unavailable on Linux; performs full offline IEC/DVP static check).',
+    description: 'Run ISPSoft 3.24 Check or Compile in a private Windows desktop on a copy of an ES2 LD project. Compile requires vendor ladder readback. Use ispsoft_static_check_and_compile for offline analysis.',
     category: 'Analysis & Compilation',
     inputSchema: {
       type: 'object',
       required: ['project_path'],
       properties: {
         project_path: { type: 'string' },
-        action: { type: 'string', default: 'compile' },
+        action: { type: 'string', enum: ['check', 'compile'], default: 'compile' },
         expected_content_hash: { type: 'string' },
         dry_run: { type: 'boolean', default: false },
       },
@@ -2963,20 +2973,19 @@ export const MCP_TOOLS: McpToolDef[] = [
         const raw = readFileBuffer(p);
         const currentHash = computeContentHash('isp', raw);
         if (args.expected_content_hash && args.expected_content_hash !== currentHash) {
-          return { success: false, status: 'REJECTED_BEFORE_COMPILE', failure_category: 'state_changed', current_content_hash: currentHash };
+          return { success: false, status: 'REJECTED_BEFORE_COMPILE', vendor_compile: 'NOT_RUN', readback_verified: false, failure_category: 'state_changed', current_content_hash: currentHash };
         }
         const c = decodeContainer(raw);
         const check = staticCheckAndCompileProject(c);
-        if (args.dry_run) {
-          return { success: true, status: 'DRY_RUN_PASSED', dry_run: true, static_check: check };
+        const action = args.action ?? 'compile';
+        if (action !== 'compile' && action !== 'check') throw new FileTransformError('Invalid native action');
+        if (!check.success || args.dry_run) {
+          return { success: check.success, status: check.success ? 'DRY_RUN_PASSED' : 'OFFLINE_STATIC_CHECK_FAILED',
+            dry_run: !!args.dry_run, static_check: check, vendor_compile: 'NOT_RUN', readback_verified: false };
         }
-        return {
-          ...check,
-          status: check.success ? 'OFFLINE_STATIC_CHECK_PASSED' : 'OFFLINE_STATIC_CHECK_FAILED',
-          vendor_compile: 'NOT_RUN (Windows ISPSoft 3.24 desktop runtime unavailable on Linux; offline IEC/DVP static check executed)',
-        };
+        return { static_check: check, ...compileNative(p, raw, action) };
       } catch (e) {
-        return { success: false, status: 'COMPILE_FAILED', error: errMsg(e) };
+        return { success: false, status: 'COMPILE_FAILED', vendor_compile: 'UNCONFIRMED', readback_verified: false, error: errMsg(e) };
       }
     },
   },
@@ -5083,7 +5092,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'ispsoft_autonomous_verify_loop',
-    description: 'Single-call autonomous verify-and-heal pipeline: executes deep static formal proofs, Soft-PLC Plant Twin FAT suite, adversarial fault fuzzing, cold/warm retain survival audit, execution coverage, and optional commissioning handover pack export in one atomic call. Returns severity-ranked defects[] and ready_for_field_commissioning verdict.',
+    description: 'Run offline static analysis, acceptance tests, fault injection and retain checks. Returns defects and offline_verification_passed. Only a complete pass can generate an automatic handover. Field approval is separate.',
     category: 'Autonomous End-to-End Pipeline',
     inputSchema: {
       type: 'object',

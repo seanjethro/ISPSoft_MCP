@@ -5,6 +5,8 @@ import {
   langCodeToName,
   readDeviceComments,
   readTasks,
+  isActivePou,
+  isActiveNetwork,
   resolveModel,
   staticCheckAndCompileProject,
 } from './authoring.js';
@@ -55,6 +57,8 @@ export interface StaticProofFinding {
     | 'DOUBLE_COIL'
     | 'WRITE_TO_PHYSICAL_INPUT'
     | 'LATCH_WITHOUT_RESET'
+    | 'UNREACHABLE_RUNG'
+    | 'RESET_PATH_UNVERIFIED'
     | 'SCAN_ORDER_RACE'
     | 'TIMER_COUNTER_COLLISION'
     | 'SFC_DEADLOCK_OR_UNREACHABLE'
@@ -138,6 +142,44 @@ function extractStWritesAndReads(stCode: string): {
     }
   }
   return { writes, reads, setTrue, setFalse };
+}
+
+// Evaluate a bounded Boolean contact expression over all independent bit
+// assignments. A satisfying assignment only establishes local consistency,
+// never machine-state reachability. Timed edges, jumps and complex networks
+// without a supported representation need a separate behavioral test.
+export function contactCondition(il: Array<[string, string[]]>): 'possible' | 'impossible' | 'unknown' {
+  const prefix: Array<[string, number]> = [];
+  const names = new Set<string>();
+  for (const [op, args] of il) {
+    if (['RST', 'SET', 'OUT', 'PLS', 'PLF', 'TMR', 'CNT', 'INC', 'MOV'].includes(op)) break;
+    if (op === 'ANB' || op === 'ORB') {
+      prefix.push([op, 0]);
+    } else {
+      if (!['LD', 'LDI', 'AND', 'ANI', 'OR', 'ORI'].includes(op) || !args[0]) return 'unknown';
+      names.add(args[0].toUpperCase());
+      if (names.size > 10) return 'unknown';
+      prefix.push([op, 1 << [...names].indexOf(args[0].toUpperCase())]);
+    }
+    if (prefix.length > 64) return 'unknown';
+  }
+  if (!prefix.length) return 'unknown';
+  for (let bits = 0; bits < 1 << names.size; bits++) {
+    const stack: boolean[] = [];
+    for (const [op, bit] of prefix) {
+      const value = bit ? Boolean(bits & bit) !== op.endsWith('I') : stack.pop();
+      if (value === undefined) return 'unknown';
+      if (op === 'LD' || op === 'LDI') stack.push(value);
+      else {
+        const prev = stack.pop();
+        if (prev === undefined) return 'unknown';
+        stack.push(op.startsWith('OR') ? prev || value : prev && value);
+      }
+    }
+    if (stack.length !== 1) return 'unknown';
+    if (stack[0]) return 'possible';
+  }
+  return 'impossible';
 }
 
 export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport {
@@ -298,6 +340,7 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
   const counterOwners = new Map<string, string[]>();
   const allReadDevices = new Set<string>();
   const allWrittenDevices = new Set<string>();
+  const schedule = readTasks(source);
 
   for (const pouSec of pouSections) {
     const pouName = propertyValue(pouSec.inner, 'P_Name') ?? 'UnnamedPOU';
@@ -307,6 +350,7 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
     for (const lv of locals) {
       registerSymbolUsage(lv.identifier, lv.address, lv.type, pouName);
     }
+    if (!isActivePou(pouSec.inner, schedule)) continue;
 
     const writes = new Set<string>();
     const reads = new Set<string>();
@@ -314,6 +358,7 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
     if (lang === 'LD') {
       const nets = ldNetworks(pouSec.inner);
       nets.forEach((netText, netIdx) => {
+        if (!isActiveNetwork(netText)) return;
         const loc = `${pouName}.Net#${netIdx + 1}`;
         let decodedIl: Array<[string, string[]]> | null = null;
         try {
@@ -326,13 +371,28 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
           decodedIl = null;
         }
 
+        const condition = decodedIl ? contactCondition(decodedIl) : 'unknown';
+        if (condition === 'impossible') {
+          pushFinding({
+            rule: 'UNREACHABLE_RUNG', severity: 'HIGH', pou: pouName, location: loc,
+            symbol: decodedIl?.find(([op]) => ['RST', 'SET', 'OUT'].includes(op))?.[1][0] ?? '',
+            message: 'Contradictory contacts prevent this network from energizing.',
+            remediation: 'Review contact polarity and parallel branches. Exercise the intended input sequence.',
+          });
+        }
         const recordOutWrite = (op: string, dev: string) => {
           writes.add(dev);
           if (op === 'OUT') {
             outCoilOwners.set(dev, [...(outCoilOwners.get(dev) ?? []), loc]);
-          } else if (op === 'SET') {
+          } else if (op === 'SET' && condition !== 'impossible') {
             setDevices.set(dev, [...(setDevices.get(dev) ?? []), loc]);
-          } else if (op === 'RST') {
+          } else if (op === 'RST' && condition === 'unknown') {
+            pushFinding({
+              rule: 'RESET_PATH_UNVERIFIED', severity: 'HIGH', pou: pouName, location: loc, symbol: dev,
+              message: 'Cannot establish whether this reset condition can energize.',
+              remediation: 'Review the network and test the reset with an explicit acceptance scenario.',
+            });
+          } else if (op === 'RST' && condition === 'possible') {
             rstDevices.set(dev, [...(rstDevices.get(dev) ?? []), loc]);
           }
           if (/^X\d+/i.test(dev)) {
@@ -680,14 +740,14 @@ export function runDeepStaticProofs(projectPath: string): DeepStaticProofReport 
         pou: locs[0].split('.')[0],
         location: locs.join(', '),
         symbol: dev,
-        message: `Latched coil/bit ${dev} is SET at ${locs.join(', ')} with no reachable RST or FALSE reset path anywhere in the project.`,
+        message: `Latched coil/bit ${dev} is SET at ${locs.join(', ')} without an established reset path in active logic.`,
         remediation: `Add an explicit operator reset or E-Stop/fault reset clearing ${dev} (RST ${dev} or ${dev} := FALSE).`,
       });
     }
   }
 
   // Check Cross-POU Scan-Order Read-Before-Write Race
-  const tasks = readTasks(source)
+  const tasks = schedule
     .filter((t) => t.active && t.program)
     .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
   if (tasks.length >= 2) {
@@ -855,6 +915,7 @@ export interface FuzzCounterexample {
 
 export interface AdversarialFuzzReport {
   success: true;
+  project_content_hash: string;
   project_path: string;
   scenarios_executed: number;
   scenarios_passed: number;
@@ -938,6 +999,7 @@ export function runAdversarialFaultFuzzer(
   const counterexamples: FuzzCounterexample[] = [];
 
   try {
+    if (sess.project_hash !== computeContentHash('isp', raw)) throw new Error('Project changed before fault testing');
     // Configure Plant Twin & Safety Invariants
     if (options.plant_preset) {
       manageSimPlantTwin(sid, {
@@ -1261,6 +1323,7 @@ export function runAdversarialFaultFuzzer(
   return {
     success: true,
     project_path: normPath,
+    project_content_hash: sess.project_hash,
     scenarios_executed: scenarioResults.length,
     scenarios_passed: passed,
     scenarios_failed: failed,

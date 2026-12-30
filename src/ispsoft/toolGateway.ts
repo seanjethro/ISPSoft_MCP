@@ -505,7 +505,7 @@ export async function runBatchPipeline(
         brief.error = rawOut.error;
       } else {
         // Keep a few helpful top-level identifiers without dumping full intermediate JSON
-        for (const k of ['status', 'verdict', 'session_id', 'project_path', 'ready_for_field_commissioning', 'content_hash']) {
+        for (const k of ['status', 'verdict', 'session_id', 'project_path', 'offline_verification_passed', 'ready_for_field_commissioning', 'vendor_compile', 'readback_verified', 'content_hash']) {
           if (rawOut[k] !== undefined) brief[k] = rawOut[k];
         }
       }

@@ -7,8 +7,14 @@
 | Check | Evidence | Limit |
 | --- | --- | --- |
 | `npm run example` | A real MCP stdio client reproduces a missing reset path in the ES2 sample. | The static checker is an offline analyzer. Hardware timing, wiring, and vendor compilation remain unverified. |
+| `npm run verify:es2` | Compares standalone and combined factory acceptance tests (FAT), reports and stale-write guards in a disposable workspace. | At 50 ms per scan the disabled and contradictory resets both miss M10 assertions on scans 102–104. Holding X0 high can set M10 again after reset release. |
+| [Native integration test](native-ispsoft.md) | Checks one ES2 candidate in the simulator and ISPSoft 3.24, including vendor-generated ladder readback and rollback bytes. | Requires local Windows software and an actual vendor project. No physical PLC readback or download. |
 | `npm run demo` | A loopback Modbus TCP server accepts one authorized simulated change, rejects a duplicate, and freezes further writes on a simulated fault. | The script plays both the requester and the reviewer using temporary credentials. It never contacts a physical controller. |
 | `npm run verify` | The harness checks schemas, both transports, HTTP authentication responses, and PDF structure. | Passing checks do not establish field readiness, certification, or functional safety. |
+
+Static analysis skips disabled networks, inactive programs and programs missing from an explicit task schedule. It tests ordinary ladder contact conditions for contradictions within a limit of ten distinct bits and 64 operations. A satisfiable condition may still be unreachable in a particular sequence. Complex reset conditions require separate review. Use application-specific FAT scenarios to exercise machine behavior.
+
+`ispsoft_autonomous_verify_loop` reports measured FAT coverage before power-cycle testing. Only a completed offline pass can trigger its automatic handover. A standalone `ispsoft_generate_commissioning_pack` has no FAT result and cannot certify a complete pass. Check the project hash, `offline_verification` and per-stage evidence in the saved manifest. The field approval flag remains false.
 
 The demo also compares the five gateway schemas with the uncompressed catalog using the [character-based estimate](../src/ispsoft/tokenOptimizer.ts) of 3.7 characters per token. Actual client tokenization varies.
 
