@@ -1,18 +1,10 @@
 # Third-party notices
 
-The ISPSoft file-transform modules under `ispsoft_mcp/` include code from the
-MIT-licensed [Delta PLC Agent](https://github.com/ufukefekaya-tr/delta-plc-agent)
-(pinned source commit `f4f041a`; source manifest identifies the vendored codec
-revisions). Its project `LICENSE` is included at the repository root.
-
-The following components retain their separate MIT notices in
-`ispsoft_mcp/_vendor/`:
+The [earlier Python implementation](https://github.com/seanjethro/ISPSoft_MCP/tree/cb509f1/ispsoft_mcp) credited [Delta PLC Agent](https://github.com/ufukefekaya-tr/delta-plc-agent) at revision `f4f041a` and the components below. The current [TypeScript sources](src/ispsoft) retain these acknowledgements. Both original MIT notices are preserved from [the vendor directory](https://github.com/seanjethro/ISPSoft_MCP/tree/cb509f1/ispsoft_mcp/_vendor).
 
 | Component | Source | Notice |
-|---|---|---|
-| ISPSoft container codec | [delta-ispsoft-codec](https://github.com/ahmetdumlupinarr/delta-ispsoft-codec) | `ispsoft_mcp/_vendor/LICENSE-ispsoft-codec.txt` |
-| DVP IL/MPU serializers | [delta-plc-agent](https://github.com/ufukefekaya-tr/delta-plc-agent) | `ispsoft_mcp/_vendor/LICENSE-dvp-ispsoft.txt` |
+| --- | --- | --- |
+| ISPSoft container codec | [delta-ispsoft-codec](https://github.com/ahmetdumlupinarr/delta-ispsoft-codec) | [MIT notice](licenses/LICENSE-ispsoft-codec.txt) |
+| DVP IL/MPU serializers | [delta-plc-agent](https://github.com/ufukefekaya-tr/delta-plc-agent) | [MIT notice](licenses/LICENSE-dvp-ispsoft.txt) |
 
-The codec is used only for formats its implementation recognizes. Protected or
-unknown project variants are rejected, and source transformation is reported
-as uncompiled until the native ISPSoft build/check step has been run separately.
+See the [project license](LICENSE) for ISPSoft MCP.

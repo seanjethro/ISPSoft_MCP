@@ -5,7 +5,7 @@
   "description": "Inspect Delta ISPSoft projects, simulate ladder logic and export PDF reports without PLC hardware.",
   "version": "1.2.0",
   "repository": {
-    "url": "https://github.com/seanjethro/ispsoftmcp",
+    "url": "https://github.com/seanjethro/ISPSoft_MCP",
     "source": "github"
   },
   "packages": [

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
+import { extractActiveProjectRefs } from './authoring.js';
 import { buildRungAstFromIl } from './ldVectorLayout.js';
 import { handleSingleRpc } from './mcpServer.js';
 import { PdfWriter } from './pdfWriter.js';
@@ -15,7 +16,7 @@ import {
   generateProjectPdfBuffer,
 } from './projectPdfExporter.js';
 import { executeMcpTool } from './tools.js';
-import { readFileBuffer } from './workspace.js';
+import { readFileBuffer, seedDefaultWorkspace } from './workspace.js';
 
 // Isolate workspace writes so tests never mutate repo /workspace
 const TEMP_WORK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ispsoft-pdf-test-'));
@@ -114,6 +115,62 @@ async function waitForHttpReady(baseUrl: string, timeoutMs = 15000): Promise<voi
   }
   throw new Error(`Timed out waiting for ${baseUrl}/api/health`);
 }
+
+test('Only active contacts, coils and code count, with original source lines', () => {
+  const source = [
+    'X2::Reset pushbutton', '<POU>', 'P_Lang=1', 'P_Active=TRUE', 'Reset : BOOL [@X2@]',
+    '<NETWORK_START>', 'NET_LABEL=X2', 'NET_ACTIVE=TRUE', '<ROOTLINK_START>',
+    '[LD_NODE]', 'TYPE=1', 'DEV_NAME=X2', '[END_LD_NODE]', '<ROOTLINK_END>',
+    '<OUTLINK_START>', '[LD_NODE]', 'TYPE=16', 'DEV_NAME=M10', '[END_LD_NODE]',
+    '<OUTLINK_END>', '<NETWORK_END>', '</POU>',
+    '<POU>', 'P_Lang=2', '<IL_ST_CODE>', '(* X2', 'M10 *)', "msg := 'X2'; // M10",
+    'IF M10 THEN', 'END_IF;', '</IL_ST_CODE>', '</POU>',
+  ].join('\r\r\n');
+  const [latch, reset] = extractActiveProjectRefs(source);
+  assert.deepEqual(reset, { address: 'X2', reads: [12], writes: [], read_count: 1, write_count: 0 });
+  assert.deepEqual(latch, { address: 'M10', reads: [29], writes: [18], read_count: 1, write_count: 1 });
+  for (const flag of ['P_Active', 'NET_ACTIVE']) {
+    const refs = extractActiveProjectRefs(source.replace(flag + '=TRUE', flag + '=FALSE'));
+    assert.deepEqual(refs, [{ address: 'M10', reads: [29], writes: [], read_count: 1, write_count: 0 }]);
+  }
+});
+
+test('IL, ST, SFC and FBD exclude metadata and distinguish operands on the same line', () => {
+  const source = [
+    '<POU>', 'P_Lang=3', '<IL_ST_CODE>', 'LD X2 ; X9', 'RST M10', '</IL_ST_CODE>', '</POU>',
+    '<POU>', 'P_Lang=2', '<IL_ST_CODE>', 'IF X2 THEN M10 := FALSE; END_IF;', '</IL_ST_CODE>', '</POU>',
+    '<POU>', 'P_Lang=4', '<SFC_BODY>',
+    '{"steps":[{"name":"X9","actions":[{"code":"M10 := FALSE;"}]}],"transitions":[{"condition":"X2"}]}',
+    '</SFC_BODY>', '</POU>',
+    '<POU>', 'P_Lang=5', '<FBD_BODY>',
+    '{"blocks":[{"id":"X9","op":"MOVE","inputs":{"IN":"X2"},"outputs":{"OUT":"M10"},"comment":"X9"}]}',
+    '</FBD_BODY>', '</POU>',
+  ].join('\n');
+  assert.deepEqual(extractActiveProjectRefs(source), [
+    { address: 'M10', reads: [], writes: [5, 11, 17, 23], read_count: 0, write_count: 4 },
+    { address: 'X2', reads: [4, 11, 17, 23], writes: [], read_count: 4, write_count: 0 },
+  ]);
+});
+
+test('ES2 PDF keeps the reset label with zero accesses and the actual M10 lines', () => {
+  seedDefaultWorkspace();
+  const { bytes } = generateProjectPdfBuffer('/workspace/sample_es2.isp');
+  const { decompressedStreams } = inspectPdfBinary(bytes);
+  const cells = [...decompressedStreams[4].matchAll(/\(([^()]*)\) Tj/g)].map(match => match[1]);
+  const table = cells.indexOf('Device Read / Write Cross-Reference Table');
+  assert.ok(table > 0 && cells.slice(0, table).includes('Reset pushbutton'));
+  for (const row of [
+    ['X2', 'Reset pushbutton', '0', '0', '-', '-'],
+    ['M10', 'Timer done latch', '1', '1', '222', '196'],
+    ['T0', '5s dwell timer', '1', '1', '172', '138'],
+    ['D10', 'Cycle counter', '1', '1', '223', '187'],
+  ]) {
+    const index = cells.indexOf(row[0], table);
+    assert.deepEqual(cells.slice(index, index + row.length), row);
+  }
+  assert.match(decompressedStreams[6], /LATCH_WITHOUT_RESET/);
+  assert.match(decompressedStreams[6], /FLOATING_OR_UNREFERENCED/);
+});
 
 test('Pure PdfWriter and Ladder AST builder handle OR branches, contacts, coils, boxes, and exact xref offsets', () => {
   // 1. Ladder AST check: seal-in parallel OR branch + NC stop + coil

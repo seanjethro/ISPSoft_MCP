@@ -1,26 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 448" width="1000" height="448" role="img" aria-labelledby="title desc">
-  <title id="title">Why does M10 stay on after reset?</title>
-  <desc id="desc">Soft-PLC results for sample_es2.isp, scans 49 to 54 at 100 milliseconds per scan. T0 activates at scan 50 and sets M10. X0 and T0 drop at 51. X2 is high for scans 52 and 53. M10 stays high through scan 54.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 508" width="1000" height="508" role="img" aria-labelledby="title desc">
+  <title id="title">Reset clears M10 in the copy at scan 52</title>
+  <desc id="desc">Soft-PLC results for sample_es2.isp, scans 49 to 54 at 100 milliseconds per scan. T0 activates at scan 50 and sets M10. X0 and T0 drop at 51. X2 is high for scans 52 and 53. M10 stays high in the original. In the copy M10 falls at scan 52 and stays off through scan 54.</desc>
   <style>
     text { font-family: Arial, Helvetica, sans-serif; fill: #f2f8ff }
     .mono { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace }
     .muted { fill: #afc4d9 }
     .teal { fill: #6ae5d4 }
     .amber { fill: #ffbf61 }
-    .cursor { opacity: 0 }
-    @media (prefers-reduced-motion: no-preference) {
-      .cursor { animation: read 6s ease-in-out 0.5s 1 }
-      @keyframes read {
-        0% { opacity: 0 }
-        5%, 16% { opacity: 1; transform: translateX(0) }
-        21%, 32% { transform: translateX(120px) }
-        37%, 48% { transform: translateX(240px) }
-        53%, 64% { transform: translateX(360px) }
-        69%, 80% { transform: translateX(480px) }
-        85%, 96% { opacity: 1; transform: translateX(600px) }
-        100% { opacity: 0; transform: translateX(600px) }
-      }
-    }
   </style>
   <defs>
     <pattern id="grid" width="24" height="30" patternUnits="userSpaceOnUse" x="232" y="140">
@@ -30,49 +16,49 @@
       <stop stop-color="#10273d"/><stop offset="1" stop-color="#081422"/>
     </linearGradient>
   </defs>
-  <rect width="1000" height="448" rx="18" fill="url(#panel)"/>
+  <rect width="1000" height="508" rx="18" fill="url(#panel)"/>
   <path d="M44 49h10V33h18v16h10" stroke="#6ae5d4" stroke-width="4" fill="none"/>
   <text x="100" y="49" class="mono teal" font-size="22" font-weight="bold">sample_es2.isp</text>
   <text x="952" y="49" text-anchor="end" class="mono muted" font-size="20">Soft-PLC  /  100 ms per scan</text>
-  <text x="43" y="108" font-size="44" letter-spacing="-1.2" font-weight="bold">Why does M10 stay on after reset?</text>
+  <text x="43" y="108" font-size="44" letter-spacing="-1.2" font-weight="bold">Reset clears M10 in the copy at scan 52</text>
 
   <!-- Each column is one simulated scan. The shaded interval is the X2 pulse. -->
-  <rect x="232" y="140" width="720" height="240" fill="url(#grid)"/>
-  <rect x="592" y="140" width="240" height="240" fill="#79d4ff" opacity=".075"/>
-  <path d="M44 140H952 M44 200H952 M44 260H952 M44 320H952 M44 380H952
-           M232 140V380 M352 140V380 M472 140V380 M592 140V380 M712 140V380 M832 140V380 M952 140V380"
+  <rect x="232" y="140" width="720" height="300" fill="url(#grid)"/>
+  <rect x="592" y="140" width="240" height="300" fill="#79d4ff" opacity=".075"/>
+  <path d="M44 140H952 M44 200H952 M44 260H952 M44 320H952 M44 380H952 M44 440H952
+           M232 140V440 M352 140V440 M472 140V440 M592 140V440 M712 140V440 M832 140V440 M952 140V440"
         stroke="#32495f" stroke-width="1" fill="none"/>
-  <g class="cursor">
-    <rect x="233" y="140" width="118" height="240" fill="#b3eee6" opacity=".09"/>
-    <path d="M292 140V380" stroke="#bfedea" stroke-dasharray="4 5" opacity=".58" stroke-width="2"/>
-  </g>
   <g font-size="26" font-weight="bold">
     <text x="44" y="179" class="mono teal">X0</text>
     <text x="44" y="239" class="mono teal">T0</text>
     <text x="44" y="299" class="mono teal">X2</text>
     <text x="44" y="359" class="mono amber">M10</text>
+    <text x="44" y="419" class="mono teal">M10</text>
   </g>
   <g font-size="23">
     <text x="113" y="178" class="muted">Start</text>
     <text x="113" y="238" class="muted">Timer</text>
     <text x="113" y="298" class="muted">Reset</text>
-    <text x="113" y="358" class="muted">Latch</text>
+    <text x="113" y="358" class="muted">Original</text>
+    <text x="113" y="418" class="muted">Copy</text>
   </g>
   <path d="M232 183V157H472V183Z M352 243V217H472V243Z M592 303V277H832V303Z" fill="#59daca" opacity=".12"/>
+  <path d="M352 423V397H592V423Z" fill="#59daca" opacity=".12"/>
   <path d="M352 363V337H952V363Z" fill="#ffb14b" opacity=".14"/>
   <g stroke-width="4.5" fill="none" stroke-linejoin="round">
-    <path d="M232 157H472V183H952 M232 243H352V217H472V243H952 M232 303H592V277H832V303H952" stroke="#6ae5d4"/>
+    <path d="M232 157H472V183H952 M232 243H352V217H472V243H952 M232 303H592V277H832V303H952 M232 423H352V397H592V423H952" stroke="#6ae5d4"/>
     <path d="M232 363H352V337H952" stroke="#ffbf61"/>
   </g>
+  <circle cx="592" cy="423" r="7" fill="#6ae5d4"/>
   <circle cx="952" cy="337" r="7" fill="#ffbf61"/>
   <circle cx="952" cy="337" r="13" fill="none" stroke="#ffbf61" stroke-width="2" opacity=".45"/>
-  <text x="44" y="417" font-size="20" class="mono muted" letter-spacing="2">SCAN</text>
+  <text x="44" y="477" font-size="20" class="mono muted" letter-spacing="2">SCAN</text>
   <g text-anchor="middle" font-size="23">
-    <text x="292" y="418" class="mono muted">49</text>
-    <text x="412" y="418" class="mono muted">50</text>
-    <text x="532" y="418" class="mono muted">51</text>
-    <text x="652" y="418" class="mono">52</text>
-    <text x="772" y="418" class="mono">53</text>
-    <text x="892" y="418" class="mono muted">54</text>
+    <text x="292" y="478" class="mono muted">49</text>
+    <text x="412" y="478" class="mono muted">50</text>
+    <text x="532" y="478" class="mono muted">51</text>
+    <text x="652" y="478" class="mono">52</text>
+    <text x="772" y="478" class="mono">53</text>
+    <text x="892" y="478" class="mono muted">54</text>
   </g>
 </svg>

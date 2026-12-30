@@ -4,9 +4,10 @@
 
 ## Start locally
 
-- Source and client setup: https://github.com/seanjethro/ispsoftmcp/blob/main/docs/clients.md
-- From a clone with Node.js 20+, run `npm install`, `npm run build`, then `npm run example` to test an isolated ES2 project.
-- Stdio command: `node /absolute/path/to/ispsoftmcp/dist/stdio.js`. Streamable HTTP: `npm start` from the clone, then `POST http://127.0.0.1:3000/mcp`.
+- Source and client setup: https://github.com/seanjethro/ISPSoft_MCP/blob/main/docs/clients.md
+- From a clone with Node.js 20+, run `npm install`, `npm run build`, then `npm run replay`. A temporary ES2 copy clears M10 on scan 52 after T0 drops. The original stays latched.
+- Print local settings with `npm run --silent config -- codex` (or `claude`, `cursor`, `vscode`). Keep existing client entries.
+- Stdio command: `node /absolute/path/to/ISPSoft_MCP/dist/stdio.js`. Streamable HTTP: `npm start` from the clone, then `POST http://127.0.0.1:3000/mcp`.
 - Discovery: `GET /.well-known/mcp/server-card.json` or `GET /llms.txt`. The registry manifest in `server.json` uses `io.github.seanjethro/ispsoft-mcp`.
 - Client skill: `skills/delta-ispsoft-plc/SKILL.md`.
 

@@ -1043,6 +1043,80 @@ const WRITE_LAST_OPS = new Set([
 const WRITE_FIRST_OPS = new Set(['TMR', 'CNT', 'DCNT']);
 const WRITE_ALL_OPS = new Set(['ZRST', 'XCH']);
 
+// Track original project lines even when skipping declarations and disabled
+// logic, or when several diagram pins share a serialized line.
+export function extractActiveProjectRefs(source: string) {
+  const lines: string[] = [];
+  const locations: number[] = [];
+  let cursor = 0;
+  let line = 1;
+  function emit(offset: number, code: string) {
+    while (cursor < offset) {
+      if (source[cursor++] === '\n') line++;
+    }
+    lines.push(code);
+    locations.push(line);
+  }
+  const stripComments = (text: string) => text.replace(
+    /'(?:''|[^'])*'|"(?:""|[^"])*"|\/\/[^\n]*|\(\*[\s\S]*?\*\)/g,
+    token => token.replace(/[^\n]/g, ' '),
+  );
+
+  for (const pou of sections(source, 'POU')) {
+    if (propertyValue(pou.inner, 'P_Active')?.trim().toUpperCase() === 'FALSE') continue;
+    const lang = langCodeToName(propertyValue(pou.inner, 'P_Lang'));
+    if (lang === 'LD') {
+      for (const net of ldNetworkMatches(pou.inner)) {
+        if (propertyValue(net.inner, 'NET_ACTIVE')?.trim().toUpperCase() === 'FALSE') continue;
+        const base = pou.innerStart + net.innerStart;
+        // TYPE can follow the operands. 12 is a destination list, 13/15/16
+        // are coils. Timer/counter instructions store their target in pin 1.
+        const nodes = [...net.inner.matchAll(/\[LD_NODE\]([\s\S]*?)\[END_LD_NODE\]/g)];
+        nodes.forEach((node, i) => {
+          const type = propertyValue(node[1], 'TYPE');
+          const op = propertyValue(nodes[i + 1]?.[1] ?? '', 'SYMB') ?? '';
+          let first = true;
+          for (const arg of node[0].matchAll(/^(?:DEV_NAME|VAR_NAME)=([^\r\n]+)/gm)) {
+            const write = /^(12|13|15|16)$/.test(type ?? '') ||
+              (type === '11' && ((first && WRITE_FIRST_OPS.has(op)) || WRITE_ALL_OPS.has(op)));
+            emit(base + node.index + arg.index, (write ? 'OUT ' : 'LD ') + arg[1]);
+            first = false;
+          }
+        });
+      }
+    } else if (lang === 'ST' || lang === 'IL') {
+      for (const body of sections(pou.inner, 'IL_ST_CODE')) {
+        const code = stripComments(body.inner);
+        for (const row of code.matchAll(/[^\r\n]+/g)) {
+          emit(pou.innerStart + body.innerStart + row.index, lang === 'IL' ? row[0].split(';')[0] : row[0]);
+        }
+      }
+    } else {
+      // Only action/transition expressions and pin values carry devices in
+      // the serialized diagrams. Ignore captions, comments and block IDs.
+      for (const body of sections(pou.inner, lang + '_BODY')) {
+        const base = pou.innerStart + body.innerStart;
+        const fields = /"(code|condition)"\s*:\s*"((?:\\.|[^"\\])*)"|"(inputs|outputs)"\s*:\s*\{([^{}]*)\}/g;
+        for (const field of body.inner.matchAll(fields)) {
+          if (field[1]) {
+            emit(base + field.index, stripComments(field[2].replace(/\\[rn]/g, ' ')));
+          } else {
+            const start = field.index + field[0].indexOf('{') + 1;
+            for (const pin of field[4].matchAll(/:\s*"([^"]*)"/g)) {
+              emit(base + start + pin.index, (field[3] === 'outputs' ? 'OUT ' : 'LD ') + pin[1]);
+            }
+          }
+        }
+      }
+    }
+  }
+  return extractCrossRefsFromText(lines.join('\n')).map(ref => ({
+    ...ref,
+    reads: ref.reads.map(n => locations[n - 1]),
+    writes: ref.writes.map(n => locations[n - 1]),
+  }));
+}
+
 export function extractCrossRefsFromText(source: string) {
   const refs = new Map<string, { reads: number[]; writes: number[] }>();
   const lines = source.split(/\r?\n/);
@@ -1064,7 +1138,6 @@ export function extractCrossRefsFromText(source: string) {
       pendingOutNode = false;
     }
 
-    const isAssign = line.includes(':=') ? line.split(':=', 1)[0] : '';
     const opMatch = /^\s*([A-Z_=<>]+)/.exec(upper);
     const op = opMatch ? opMatch[1] : '';
     const matches = [...line.matchAll(DEVICE_REF_RE)];
@@ -1077,7 +1150,7 @@ export function extractCrossRefsFromText(source: string) {
       const isWrite =
         pendingOutNode ||
         (inOutlink && upper.startsWith('DEV_NAME=') && !upper.includes('TYPE=11')) ||
-        (isAssign && m.index !== undefined && m.index < isAssign.length) ||
+        /^\s*:=/.test(line.slice(m.index + m[0].length)) ||
         (WRITE_LAST_OPS.has(op) && idx === matches.length - 1) ||
         (WRITE_FIRST_OPS.has(op) && idx === 0) ||
         WRITE_ALL_OPS.has(op);

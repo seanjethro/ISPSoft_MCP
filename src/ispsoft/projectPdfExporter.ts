@@ -3,7 +3,7 @@ import path from 'node:path';
 import {
   MODEL_PROFILES,
   exportProjectBundle,
-  extractCrossRefsFromText,
+  extractActiveProjectRefs,
   resolveModel,
 } from './authoring.js';
 import { extractProjectTagInventory } from './commissioningPack.js';
@@ -369,7 +369,7 @@ export function generateProjectPdfBuffer(
   const source = decodeCodepage(container.source, container.encoding);
   const bundle = exportProjectBundle(source, containerInfo, false);
   const tagInv = extractProjectTagInventory(normPath);
-  const crossRefs = extractCrossRefsFromText(source);
+  const crossRefs = extractActiveProjectRefs(source);
 
   const projectName = path.posix.parse(normPath).name;
   const model = bundle.model || containerInfo.project_model || 'ES2';
@@ -806,6 +806,13 @@ export function generateProjectPdfBuffer(
       { emptyMessage: 'No device comments defined in project.' },
     );
 
+    const referenced = new Set(crossRefs.map(ref => ref.address));
+    const rows = [
+      ...crossRefs,
+      ...sortedComments.filter(([address]) => !referenced.has(address)).map(([address]) => ({
+        address, reads: [], writes: [], read_count: 0, write_count: 0,
+      })),
+    ].sort((a, b) => a.address.localeCompare(b.address));
     pdf.drawSubHeader('Device Read / Write Cross-Reference Table', {
       badge: `${crossRefs.length} REFERENCED`,
       recordInToc: true,
@@ -819,7 +826,7 @@ export function generateProjectPdfBuffer(
         { header: 'Read Line Refs', weight: 22, font: 'F3' },
         { header: 'Write Line Refs', weight: 22, font: 'F3' },
       ]),
-      crossRefs.map((cr) => [
+      rows.map((cr) => [
         cr.address,
         bundle.device_comments[cr.address.toUpperCase()] ?? '',
         String(cr.read_count),

@@ -44,8 +44,13 @@ jobs:
       - name: Run full Trust Pyramid verification harness
         run: npm run verify
 
-      - name: Reproduce the README simulation over stdio
-        run: npm run example
+      - name: Reproduce the original trace and verify the corrected copy over stdio
+        run: |
+          npm run example
+          npm run replay
+
+      - name: Check generated client configurations
+        run: python3 scripts/check-clients.py
 
       - name: Check Modbus write controls on loopback
         run: npm run demo

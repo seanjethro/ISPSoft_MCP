@@ -1,12 +1,7 @@
 // A minimal MCP client for the README example. Run after npm run build.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { writeFileSync } from 'node:fs';
+import { withSampleServer } from './sample-server.mjs';
 
 const project = { project_path: '/workspace/sample_es2.isp' };
 const session_id = '$steps.sim.session_id';
@@ -28,39 +23,7 @@ const steps = [
   { tool: 'ispsoft_sim_control', args: { session_id, command: 'CLOSE' } },
 ];
 
-// A new working directory gives every run the original sample and separate safety state.
-const dir = mkdtempSync(join(tmpdir(), 'ispsoft-example-'));
-const server = spawn(process.execPath, [fileURLToPath(new URL('../dist/stdio.js', import.meta.url))], {
-  cwd: dir,
-  env: {
-    ...process.env,
-    ISPSOFT_WORK_DIR: join(dir, 'workspace'),
-    ISPSOFT_OT_SAFETY_DIR: join(dir, 'safety'),
-    ISPSOFT_LIVE_PLC_WRITES_ENABLED: 'false',
-    ISPSOFT_MCP_TOOL_MODE: 'gateway',
-  },
-  stdio: ['pipe', 'pipe', 'inherit'],
-  timeout: 15000,
-});
-const closed = once(server, 'close');
-const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
-
-async function request(id, method, params) {
-  server.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-  if (id === undefined) return;
-  const line = await lines.next();
-  assert.ok(!line.done, 'No MCP reply. Run npm run build first.');
-  const reply = JSON.parse(line.value);
-  assert.equal(reply.id, id);
-  if (reply.error) throw new Error(reply.error.message);
-  return reply.result;
-}
-
-try {
-  await request(1, 'initialize', {
-    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'reset-check', version: '1' },
-  });
-  await request(undefined, 'notifications/initialized', {});
+await withSampleServer(async request => {
   const reply = await request(2, 'tools/call', {
     name: 'ispsoft_run_batch', arguments: { steps, return_mode: 'all', stop_on_error: false },
   });
@@ -90,8 +53,4 @@ try {
     writeFileSync(process.argv[2], Buffer.from(pdf.contents[0].blob, 'base64'), { flag: 'wx' });
     console.log('Saved', process.argv[2]);
   }
-} finally {
-  server.stdin.end();
-  await closed;
-  rmSync(dir, { recursive: true, force: true });
-}
+});

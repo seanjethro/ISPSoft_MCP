@@ -17,6 +17,7 @@ import {
   editLocalVarsInSource,
   exportLdPouToMpuBytes,
   exportProjectBundle,
+  extractActiveProjectRefs,
   extractCrossRefsFromText,
   importMpuIntoProjectSource,
   langCodeToName,
@@ -2853,7 +2854,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'ispsoft_get_cross_references',
-    description: 'Extract read/write device cross-references for a single POU.',
+    description: 'Extract active read/write device references with line numbers relative to the opening POU tag.',
     category: 'Analysis & Compilation',
     inputSchema: {
       type: 'object',
@@ -2868,9 +2869,7 @@ export const MCP_TOOLS: McpToolDef[] = [
         const source = decodeCodepage(c.source, c.encoding);
         const pou = sections(source, 'POU').find((m) => propertyValue(m.inner, 'P_Name') === pouName);
         if (!pou) throw new FileTransformError(`POU ${pouName} not found`);
-        let code = sections(pou.inner, 'IL_ST_CODE').map((m) => m.inner).join('\n');
-        if (!code.trim()) code = ldNetworks(pou.inner).join('\n');
-        const refs = extractCrossRefsFromText(code);
+        const refs = extractActiveProjectRefs(pou.full);
         return { success: true, pou_name: pouName, references: refs, unique_device_count: refs.length };
       } catch (e) {
         return { success: false, error: errMsg(e) };
@@ -2879,7 +2878,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'ispsoft_project_cross_references',
-    description: 'Analyze cross-references across ALL POUs, symbols, and device comments, flagging double-coil writes.',
+    description: 'Count active device reads and writes across POUs. Include device comments and POU-relative line numbers.',
     category: 'Analysis & Compilation',
     inputSchema: { type: 'object', required: ['project_path'], properties: { project_path: { type: 'string' } } },
     handler: (args) => {
@@ -2893,9 +2892,7 @@ export const MCP_TOOLS: McpToolDef[] = [
 
         for (const pou of sections(source, 'POU')) {
           const name = propertyValue(pou.inner, 'P_Name') ?? 'Unknown';
-          let code = sections(pou.inner, 'IL_ST_CODE').map((m) => m.inner).join('\n');
-          if (!code.trim()) code = ldNetworks(pou.inner).join('\n');
-          const refs = extractCrossRefsFromText(code);
+          const refs = extractActiveProjectRefs(pou.full);
           byPou[name] = refs;
           for (const r of refs) {
             if (!globalDevices.has(r.address)) {

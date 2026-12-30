@@ -1,62 +1,85 @@
 # ISPSoft MCP for Delta PLCs
 
-[![CI](https://github.com/seanjethro/ispsoftmcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/seanjethro/ispsoftmcp/actions/workflows/ci.yml)
+[![CI](https://github.com/seanjethro/ISPSoft_MCP/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/seanjethro/ISPSoft_MCP/actions/workflows/ci.yml)
 [![Node.js 20 or newer](https://img.shields.io/badge/Node.js-20%2B-327a54)](https://nodejs.org/en/download)
 [![MIT license](https://img.shields.io/badge/license-MIT-2874a6)](LICENSE)
 
-Inspect a Delta ISPSoft `.isp` project, simulate ladder logic scan by scan, and export a PDF review from your AI assistant. This [Model Context Protocol](https://modelcontextprotocol.io/) server runs locally. **Try it without ISPSoft, a PLC, or an API key.**
+Use your AI assistant to inspect Delta ISPSoft `.isp` projects, test ladder logic scan by scan and export engineering PDFs. This local [Model Context Protocol](https://modelcontextprotocol.io/) server includes a Soft-PLC simulator.
 
-[Run the example](#quickstart) · [Connect your client](#connect-your-client) · [Open the sample PDF](examples/sample-es2.pdf) · [Review live write controls](docs/live-io.md)
+[Run the offline replay](#quickstart) · [Connect a client](#connect-your-client) · [Sample PDF](examples/sample-es2.pdf) · [Supported PLCs](#supported-plcs)
 
-![On the ES2 simulator, timer T0 sets M10 at scan 50. X2 pulses on scans 52 and 53, but M10 is still on at scan 54.](examples/reset-trace.svg)
+## Why doesn’t Reset clear M10?
 
-The sample passes the basic static check. A deeper audit finds that `Prog0` sets `M10` but never clears it. The input labeled **Reset** (`X2`) never appears in the active logic. You can see the rung on page 4 and both findings on page 7 of the [generated report](examples/sample-es2.pdf).
+The ES2 sample passes its basic static check. The deeper audit finds that **no rung reads the Reset input, X2.** Once the timer sets M10, the latch stays on.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="examples/reset-trace.svg">
+  <img src="examples/reset-session.gif" alt="Codex finds the missing reset, adds LD X2 and RST M10 to a copy, then compares both simulations. M10 first clears on scan 52 in the copy." width="100%">
+</picture>
+
+*Time-compressed excerpts rendered from a real Codex CLI session over MCP.* [Read the transcript](examples/reset-session.md) · [Inspect the tool calls](examples/reset-session.jsonl) · [Static trace](examples/reset-trace.svg)
 
 ## Quickstart
 
-With Git and Node.js 20 or newer installed, run these commands in PowerShell, macOS Terminal, or a Linux shell.
+Install Git and Node.js 20 or newer. **The replay needs no PLC, ISPSoft installation, AI account or API key.** After setup, run `npm run replay` offline.
 
 ```sh
-git clone https://github.com/seanjethro/ispsoftmcp.git
-cd ispsoftmcp
+git clone https://github.com/seanjethro/ISPSoft_MCP.git
+cd ISPSoft_MCP
 npm install
 npm run build
-npm run example
+npm run replay
 ```
 
-The [example client](examples/reset-check.mjs) starts the compiled server over stdio, checks a fresh copy of `sample_es2.isp`, and runs 54 simulated scans. Look for `LATCH_WITHOUT_RESET` and a final `M10` value of `1`.
+The [replay client](examples/reset-replay.mjs) validates `LD X2` → `RST M10`, previews the new rung, and writes it to a separate copy. It reads the copy back, checks the original against its backup and compares all 54 scans in two fresh simulator sessions.
+
+| Scan | Event | Original M10 | Copy M10 |
+| ---: | --- | :---: | :---: |
+| 49 | Timer counting | Off | Off |
+| 50 | T0 finishes | On | On |
+| 51 | X0 and T0 drop | On | On |
+| **52–53** | **X2 pressed** | **On** | **Off** |
+| 54 | X2 released | On | Off |
+
+Each scan lasts 100 ms. Reset starts **after T0 drops**. This test leaves simultaneous timer and reset behavior open. The replay closes both sessions and deletes its temporary workspace. It never edits your project directory.
 
 <details>
-<summary>Compare your output with the recorded trace</summary>
+<summary>Inspect the original fault and save a PDF</summary>
 
-```text
-HIGH M10 LATCH_WITHOUT_RESET
-INFO X2 FLOATING_OR_UNREFERENCED_IO
+Run `npm run example` to reproduce only the original fault. Use `npm run example -- report.pdf` to save the [seven-page report](examples/sample-es2.pdf) under a new filename. The command refuses to overwrite existing files.
 
-Scan   X0   T0   X2   M10
-  49    1    0    0    0
-  50    1    1    0    1
-  51    0    0    0    1
-  52    0    0    1    1
-  53    0    0    1    1
-  54    0    0    0    1
-```
+- Page 4 shows the timer and the `SET M10` branch in `Prog0`.
+- Page 5 lists the Reset label and counts zero active reads of X2.
+- Page 7 explains the expected **FAIL** verdict. The two findings are `LATCH_WITHOUT_RESET` on M10 and `FLOATING_OR_UNREFERENCED_IO` on X2.
 
 </details>
 
-Run `npm run example -- report.pdf` to save your own copy. Use a new filename each time. The **FAIL** verdict in the PDF is the expected result for this sample.
-
 ## Connect your client
 
-Choose a local setup after building the project. The client starts the server for you.
+Run one command from the built clone. Paste the output into your client's configuration. The generator fills in local paths and leaves your settings untouched.
 
-[Codex](docs/clients.md#codex) · [Claude Desktop](docs/clients.md#claude-desktop) · [Cursor](docs/clients.md#cursor) · [VS Code](docs/clients.md#vs-code) · [Streamable HTTP](docs/clients.md#streamable-http)
+| Client | Print configuration |
+| --- | --- |
+| [Codex](docs/clients.md#codex) | `npm run --silent config -- codex` |
+| [Claude Desktop](docs/clients.md#claude-desktop) | `npm run --silent config -- claude` |
+| [Cursor](docs/clients.md#cursor) | `npm run --silent config -- cursor` |
+| [VS Code](docs/clients.md#vs-code) | `npm run --silent config -- vscode` |
 
-**Try this prompt** in a connected client.
+[Check the connection](docs/clients.md#check-the-connection) or [set up Streamable HTTP](docs/clients.md#streamable-http). Try this prompt in a connected client.
 
-> Open `/workspace/sample_es2.isp` and investigate why the reset button doesn't clear M10. Compare the basic check with the deeper audit. In the simulator, use 100 ms scans, hold X0 for 50 scans, release it for one, pulse X2 for two, then release it. Show M10 at each transition and close the session. Leave the project unchanged.
+> Why doesn’t Reset clear M10 in `/workspace/sample_es2.isp`? Compare the static check with the formal audit. Show the proposed rung before editing a new copy. Leave the original unchanged. Run the same inputs against both projects, report the first scan where M10 differs, and close both sessions.
 
-For your own project, put a **copy** in the configured workspace before starting the server. Refer to it as `/workspace/your-file.isp`. Project editing tools can change local files even when live PLC writes are disabled.
+For the exact scan sequence and editing instructions, use the [recorded prompt](examples/reset-session.md#prompt). Put only **copies** of your own projects in the configured workspace. The assistant can change local files even with live PLC writes disabled.
+
+## Supported PLCs
+
+| Family | Project inspection, offline checks and simulation | Ladder editing | IL to MPU |
+| --- | --- | --- | --- |
+| DVP, including ES2 | Supported | Supported | Supported |
+| AS, including AS228T | Supported | Limited | Unqualified |
+| AH, including AHCPU500 | Supported | Limited | Unqualified |
+
+The [model profiles](src/ispsoft/authoring.ts) define the supported variants. Ask your client to read `ispsoft://models`. Instruction coverage varies. Native ISPSoft checks require a Windows host. **The offline checks cannot qualify a download to a physical PLC.**
 
 ## What you can do
 
@@ -66,8 +89,6 @@ For your own project, put a **copy** in the configured workspace before starting
 | Prepare a change | “Preview a new reset rung in a copy. Show the proposed diff and wait for review before saving.” |
 | Test a sequence | “Run the same inputs against both copies. Report the first scan where their outputs differ.” |
 | Document a handover | “Export the ladder diagrams, symbol table, cross-references, Modbus map, and audit as a PDF.” |
-
-The server includes tools for DVP, AS, and AH projects and supports Ladder Diagram, Structured Text, Instruction List, SFC, and FBD. Model and instruction coverage varies. Ask your client to read `ispsoft://models` for the model list.
 
 ### Why your client sees five tools
 
@@ -87,13 +108,13 @@ The [loopback demo](scripts/demo.ts) estimates about **96% less initial schema t
 
 **Live Modbus TCP writes are disabled by default.** The separate `npm run demo` command uses a simulated pump on `127.0.0.1`. It tests rejected writes, a single-use permit, readback, and a watchdog fault.
 
-The offline checker and simulator cannot qualify a program for download to hardware. Verify changes in the vendor tools and follow your site's commissioning process. [Read the limits and write controls](docs/live-io.md) before connecting equipment.
+Verify changes in the vendor tools and follow your site's commissioning process. [Read the limits and write controls](docs/live-io.md) before connecting equipment.
 
 ## Resources and contributions
 
 - [Client configuration and troubleshooting](docs/clients.md) · [Tool recipes](skills/delta-ispsoft-plc/references/tool-recipes.md)
 - [Agent skill](skills/delta-ispsoft-plc/SKILL.md) · [Agent index](llms.txt) · [Registry manifest](server.json)
-- [Contributing and running the checks](CONTRIBUTING.md) · [Report a reproducible issue](https://github.com/seanjethro/ispsoftmcp/issues/new)
+- [Contributing and running the checks](CONTRIBUTING.md) · [Report a reproducible issue](https://github.com/seanjethro/ISPSoft_MCP/issues/new)
 
 If you found this useful, star the repo or [share a small example](CONTRIBUTING.md) that other PLC engineers can reproduce.
 

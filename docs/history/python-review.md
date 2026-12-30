@@ -1,8 +1,10 @@
-# ISPSoft MCP Review, Architectural Hardening, and Implementation Plan
+# Historical review of the Python implementation
+
+> **Archived.** This report describes the earlier Python server. The files, commands and 87-test result below belong to that version. See the [current TypeScript implementation](../../README.md), [verification steps](../../CONTRIBUTING.md) and [live I/O limits](../live-io.md) for the present project.
 
 ## Executive Summary
 
-This document details the architectural review findings, domain and platform defect resolutions, and safety enhancement implementations executed for the **Delta ISPSoft Model Context Protocol (MCP) Server** (`C:\Users\jethr\Downloads\ispsoft mcp`).
+This document details the architectural review findings, domain and platform defect resolutions, and safety enhancement implementations executed for the **Delta ISPSoft Model Context Protocol (MCP) Server** (`<legacy checkout>`).
 
 The Delta ISPSoft MCP server enables LLMs and automated engineering workflows to safely inspect, analyze, and author Delta DVP/AS PLC programs (Ladder Diagram and Structured Text), interface with Delta ISPSoft 3.24 automation on Windows, perform offline Modbus address translation, and validate instruction lists. Prior to this milestone, comprehensive review revealed four critical domain/platform defects along with architectural opportunities to introduce robust safety patterns derived from Czarnak safety principles: Optimistic Concurrency Control (OCC), universal dry-run execution, bounded value budgeting, thread-safe session concurrency, and proactive self-diagnostic doctor tooling.
 
@@ -161,7 +163,7 @@ The entire test suite was executed on Python 3.13 (win32) with pytest:
 ```
 ============================= test session starts =============================
 platform win32 -- Python 3.13.12, pytest-8.0.2, pluggy-1.6.0
-rootdir: C:\Users\jethr\Downloads\ispsoft mcp
+rootdir: <legacy checkout>
 plugins: anyio-4.15.1, langsmith-0.8.4
 collected 87 items
 

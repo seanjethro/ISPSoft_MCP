@@ -1,62 +1,46 @@
 # Connect an MCP client
 
-[Run the quickstart](../README.md#quickstart) first. For local use, choose **one** of the stdio configurations below. You don't need to start an HTTP server.
+[Clone and build the server](../README.md#quickstart) once. In that folder, run the command for your client. It prints a local stdio configuration using the absolute paths to Node, the compiled server, the workspace and its safety state. It leaves your settings untouched.
 
-Replace `C:/dev/ispsoftmcp` with the absolute path to your clone everywhere it appears. Forward slashes work on Windows. On macOS or Linux, use a path such as `/home/lee/ispsoftmcp`. Merge the entry into any existing configuration, keeping other servers intact.
+Paste the output into an empty configuration or merge the **ispsoft** entry into the existing server list. Keep other entries. Regenerate the snippet if you move the clone or change Node installations. The client starts the server when you connect.
 
 ## Codex
 
-Add this block to `~/.codex/config.toml` or your project’s `.codex/config.toml`. [Codex MCP settings](https://developers.openai.com/codex/mcp/)
-
-```toml
-[mcp_servers.ispsoft]
-command = "node"
-args = ["C:/dev/ispsoftmcp/dist/stdio.js"]
-cwd = "C:/dev/ispsoftmcp"
+```sh
+npm run --silent config -- codex
 ```
+
+Add the two TOML sections to `~/.codex/config.toml` or the project's `.codex/config.toml`. If you already have an `ispsoft` section, replace it instead of adding a duplicate. Restart Codex and use `/mcp` to check the connection. [Codex MCP settings](https://developers.openai.com/codex/mcp/)
 
 ## Claude Desktop
 
-Open **Settings → Developer → Edit Config**. Merge this into `claude_desktop_config.json`, then quit and reopen the app. [Local MCP server setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers)
-
-```json
-{
-  "mcpServers": {
-    "ispsoft": {
-      "command": "node",
-      "args": ["C:/dev/ispsoftmcp/dist/stdio.js"],
-      "env": {
-        "ISPSOFT_WORK_DIR": "C:/dev/ispsoftmcp/workspace",
-        "ISPSOFT_OT_SAFETY_DIR": "C:/dev/ispsoftmcp/.ot_safety_state"
-      }
-    }
-  }
-}
+```sh
+npm run --silent config -- claude
 ```
+
+Open **Settings → Developer → Edit Config**. Use the generated JSON in `claude_desktop_config.json`, keeping a single `mcpServers` object. Quit and reopen Claude Desktop. [Local MCP server setup](https://modelcontextprotocol.io/docs/develop/connect-local-servers)
 
 ## Cursor
 
-Use the [same JSON as Claude Desktop](#claude-desktop) in `.cursor/mcp.json` for one project or `~/.cursor/mcp.json` for your local user. Reload the server from MCP settings. [Cursor MCP settings](https://cursor.com/docs/context/mcp)
+```sh
+npm run --silent config -- cursor
+```
+
+Use the JSON in `.cursor/mcp.json` for one project or `~/.cursor/mcp.json` for your local user. Reload the server from MCP settings. [Cursor MCP settings](https://cursor.com/docs/context/mcp)
 
 ## VS Code
 
-Open the clone as the workspace root. Save this as `.vscode/mcp.json`, then start **ispsoft** from the editor. VS Code expands `${workspaceFolder}` for you. [VS Code MCP configuration](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)
-
-```json
-{
-  "servers": {
-    "ispsoft": {
-      "type": "stdio",
-      "command": "node",
-      "args": ["${workspaceFolder}/dist/stdio.js"],
-      "env": {
-        "ISPSOFT_WORK_DIR": "${workspaceFolder}/workspace",
-        "ISPSOFT_OT_SAFETY_DIR": "${workspaceFolder}/.ot_safety_state"
-      }
-    }
-  }
-}
+```sh
+npm run --silent config -- vscode
 ```
+
+Use the JSON in `.vscode/mcp.json` in the workspace where you want to use the server. Start **ispsoft** from the editor. This format uses `servers` and an explicit `stdio` type. [VS Code MCP configuration](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)
+
+## Check the connection
+
+Ask your client to list projects using `ispsoft://workspace/files` or to call `ispsoft_invoke` with `{"tool":"ispsoft_list_projects","args":{}}`. A new workspace includes `sample_es2.isp` and `sample_as228t.isp`. Try the [reset investigation](../README.md#connect-your-client).
+
+Each generated setup maps virtual `/workspace` to the clone’s `workspace/` directory. Stop the server, put a copy of your project there, and restart to load it. Keep unrelated files, credentials and machine-specific client settings out of version control. Use separate directories for concurrent instances. Local project edits can change files even when live PLC writes are disabled.
 
 ## Streamable HTTP
 
@@ -81,19 +65,13 @@ Keep this setup on a trusted local machine. By default the MCP endpoint accepts 
 
 The local stdio example in the HTTP manifest assumes the client starts in the built clone. Use absolute paths as shown above for desktop clients.
 
-## Check the connection
-
-Ask the client to list projects using `ispsoft://workspace/files` or to call `ispsoft_invoke` with `{"tool":"ispsoft_list_projects","args":{}}`. A new workspace includes `sample_es2.isp` and `sample_as228t.isp`. Try the [reset investigation](../README.md#connect-your-client).
-
-Each setup above maps virtual `/workspace` to the clone’s `workspace/` directory. Stop the server, put a copy of your project there, and restart to load it. The server scans this directory at startup. Keep unrelated files and credentials outside it. Use dedicated directories for separate server instances.
-
 ## Troubleshooting
 
 | What you see | What to check |
 | --- | --- |
 | Client cannot find Node or the script | Check `node --version`, run `npm run build`, and verify the absolute script path. If the app has a different PATH, use the result of `node -p "process.execPath"` for `command`. Escape backslashes in JSON. |
 | Only five tools appear | This is the [default gateway](../README.md#why-your-client-sees-five-tools). Set `ISPSOFT_MCP_TOOL_MODE=full` to list the entire catalog. For a smaller list, use `profile` with `ISPSOFT_MCP_TOOLSETS=simulation,verification`. These modes change discovery, not permissions. |
-| Sample is missing or differs from the trace | Check `ISPSOFT_WORK_DIR`. Existing sample files are preserved. Run `npm run example` for a fresh, isolated copy. |
+| Sample is missing or differs from the trace | Check `ISPSOFT_WORK_DIR`. Existing sample files are preserved. Run `npm run replay` for a fresh, isolated comparison. |
 | Stdio appears idle | The process waits for JSON-RPC on stdin. Use `npm run example` to test the pipe or `npm run inspect` to launch MCP Inspector. |
 | HTTP returns 401 | Check your client’s bearer token. An MCP token cannot authorize human review requests. |
 

@@ -324,6 +324,8 @@ test('Official MCP Registry server.json, package.json mcpName, llms.txt, and Age
     'docs/clients.md',
     'docs/live-io.md',
     'examples/reset-check.mjs',
+    'examples/reset-replay.mjs',
+    'examples/reset-session.md',
     'skills/delta-ispsoft-plc/SKILL.md',
     'skills/delta-ispsoft-plc/references/ot-safety-playbook.md',
     'skills/delta-ispsoft-plc/references/tool-recipes.md',
