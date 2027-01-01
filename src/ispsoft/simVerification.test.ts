@@ -291,6 +291,34 @@ test('empty sequences and missing checks cannot pass as completed tests', () => 
   }
 });
 
+test('FAT and sequences reject unknown devices and wrong bit or word types', () => {
+  const session_id = startSimulatorSession('/workspace/sample_es2.isp').session_id;
+  try {
+    const steps = [
+      { action: 'assert', expect: { INVALID: false } },
+      { action: 'assert', expect: { INVALID: 0 } },
+      { action: 'assert', expect: { X8: false } },
+      { action: 'assert', expect: { D0: false } },
+      { action: 'assert', expect: { M0: 0 } },
+      { action: 'write', bits: { INVALID: true } },
+      { action: 'force', words: { INVALID: 123 } },
+    ];
+    const fat = executeMcpTool('ispsoft_sim_fat_suite', {
+      session_id, action: 'run', suite: { scenarios: [{ steps }] },
+    }).result as { passed: boolean; scenario_results: Array<{ steps_passed: number }> };
+    assert.equal(fat.passed, false);
+    assert.equal(fat.scenario_results[0].steps_passed, 0);
+    for (const { action, ...step } of steps) {
+      const result = executeMcpTool('ispsoft_sim_run_sequence', { session_id, steps: [step] });
+      assert.equal(result.success, false, JSON.stringify(step));
+    }
+    const expect = { X10: false, D50: 0, 'D50.2': false, 'T0.Q': false, 'T0.PV': 0 };
+    assert.equal(executeMcpTool('ispsoft_sim_run_sequence', { session_id, steps: [{ expect }] }).success, true);
+  } finally {
+    controlSimulator(session_id, 'CLOSE');
+  }
+});
+
 test('FAT sign-off requires a completed run for the current simulator program', () => {
   const session_id = startSimulatorSession('/workspace/sample_es2.isp').session_id;
   const tool = (action: string, suite?: unknown) => executeMcpTool('ispsoft_sim_fat_suite', {
