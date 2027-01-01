@@ -7,8 +7,24 @@ import {
   percentile,
 } from './simDiagnostics.js';
 import { buildProjectFromBundle } from './authoring.js';
-import { controlSimulator, profileSimulatorSession, startSimulatorSession } from './simulator.js';
+import { controlSimulator, manageBreakpoints, profileSimulatorSession, runSimulatorSequence, startSimulatorSession } from './simulator.js';
 import { DEFAULT_WORK_DIR, deleteWorkspaceFile, seedDefaultWorkspace, writeFileBuffer } from './workspace.js';
+
+test('a breakpoint that cuts a sequence step short fails it and counts completed scans', () => {
+  seedDefaultWorkspace();
+  const { session_id: id } = startSimulatorSession(path.posix.join(DEFAULT_WORK_DIR, 'sample_es2.isp'));
+  try {
+    manageBreakpoints(id, 'add', { expr: 'TRUE', id: 'first' });
+    const result = runSimulatorSequence(id, [{ cycles: 1 }, { cycles: 5 }, { cycles: 1 }], true);
+    assert.equal(result.status, 'SEQUENCE_ASSERTION_FAILED');
+    assert.equal(result.steps_run, 2);
+    assert.equal(result.results[0].passed, true);
+    assert.equal(result.results[1].cycles_executed, 1);
+    assert.match(String(result.results[1].failures), /1 of 5 scans/);
+  } finally {
+    controlSimulator(id, 'CLOSE');
+  }
+});
 
 test('percentile computes p50 and p95 accurately', () => {
   const sorted = [1, 2, 3, 4, 5, 6, 7, 8, 9, 100];
