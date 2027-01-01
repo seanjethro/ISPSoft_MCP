@@ -333,6 +333,7 @@ export interface VerificationHostOps {
   readWord: (sess: SimulatorSession, addr: string) => number;
   writeWord: (sess: SimulatorSession, addr: string, val: number) => void;
   advanceSimulatorStep: (sess: SimulatorSession, cycles: number, condition?: string) => { failure?: string };
+  validateTestTarget: (sess: SimulatorSession, name: string, kind: 'bit' | 'word') => void;
   controlSimulator: (
     sessionId: string,
     command: 'RUN' | 'STOP' | 'STEP' | 'RESET' | 'COLD_RESET' | 'WARM_RESET' | 'CLOSE',
@@ -2128,6 +2129,8 @@ export function runFatSuite(
           if (!Object.keys(st.bits ?? {}).length && !Object.keys(st.words ?? {}).length) {
             throw new FileTransformError(`${st.action} requires bits or words`);
           }
+          for (const k of Object.keys(st.bits ?? {})) host.validateTestTarget(sess, k, 'bit');
+          for (const k of Object.keys(st.words ?? {})) host.validateTestTarget(sess, k, 'word');
           host.forceAndWriteSimulator(sess.session_id, st.action === 'force'
             ? { force_bits: st.bits, force_words: st.words }
             : { bits: st.bits, words: st.words });
@@ -2157,6 +2160,7 @@ export function runFatSuite(
         const tol = st.float_tolerance ?? 1e-4;
         if (st.expect) {
           for (const [addr, expected] of Object.entries(st.expect)) {
+            host.validateTestTarget(sess, addr, typeof expected === 'boolean' ? 'bit' : 'word');
             const actual =
               typeof expected === 'boolean' ? host.readBit(sess, addr) : host.readWord(sess, addr);
             const ok =

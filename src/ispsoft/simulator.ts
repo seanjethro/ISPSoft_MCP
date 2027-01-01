@@ -1,3 +1,4 @@
+import { mapDevice } from './dvpModbus.js';
 import {
   decodeContainer,
   inspectContainer,
@@ -4465,6 +4466,21 @@ export function stepSimulatorUntil(sessionId: string, expr: string, maxCycles = 
   };
 }
 
+function validateTestTarget(sess: SimulatorSession, name: string, kind: 'bit' | 'word') {
+  const symbol = resolveSymbol(sess, name);
+  const addr = resolveIndexRegisterAddr(sess, name);
+  if (symbol) {
+    if ((symbol.entry.type.toUpperCase() === 'BOOL') === (kind === 'bit')) return;
+  } else if (/^(?:[XYMSTCD]|SM|SR|HC)\d+(?:\.\d+)?$/.test(addr) && !parseBitOfWord(addr)) {
+    if (mapDevice(addr, sess.model).accesses.some(access => access.data_type === kind)) return;
+  } else if (kind === 'bit') {
+    if (parseBitOfWord(addr) || /^[TC]\d+\.(Q|DONE)$/.test(addr) || sess.bits.has(addr)) return;
+  } else if (/^(?:[RVZE]\d+|[TC]\d+\.PV)$/.test(addr) || sess.words.has(addr)) {
+    return;
+  }
+  throw new FileTransformError(`Invalid ${kind} test target: ${name}`);
+}
+
 function advanceSimulatorStep(sess: SimulatorSession, cycles: number, condition?: string) {
   const start = sess.scan_count;
   const until = condition ? stepSimulatorUntil(sess.session_id, condition, cycles) : null;
@@ -4524,6 +4540,8 @@ export function runSimulatorSequence(
   for (let i = 0; i < steps.length; i++) {
     const st = steps[i];
     if (st.bits || st.words || st.force_bits || st.force_words || st.symbols) {
+      for (const k of Object.keys({ ...st.bits, ...st.force_bits })) validateTestTarget(sess, k, 'bit');
+      for (const k of Object.keys({ ...st.words, ...st.force_words })) validateTestTarget(sess, k, 'word');
       forceAndWriteSimulator(sessionId, {
         bits: st.bits,
         words: st.words,
@@ -4541,6 +4559,7 @@ export function runSimulatorSequence(
     const observed: Record<string, boolean | number> = {};
     if (st.expect) {
       for (const [k, expected] of Object.entries(st.expect)) {
+        validateTestTarget(sess, k, typeof expected === 'boolean' ? 'bit' : 'word');
         const up = normAddr(k);
         const sym = resolveSymbol(sess, k);
         let actual: boolean | number;
@@ -5190,6 +5209,7 @@ function buildVerificationHostOps(): VerificationHostOps {
     readWord,
     writeWord,
     advanceSimulatorStep,
+    validateTestTarget,
     controlSimulator,
     forceAndWriteSimulator: (sessionId, options) => {
       const sess = getSession(sessionId);
