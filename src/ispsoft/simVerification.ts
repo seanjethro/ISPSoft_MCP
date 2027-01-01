@@ -332,8 +332,7 @@ export interface VerificationHostOps {
   writeBit: (sess: SimulatorSession, addr: string, val: boolean) => void;
   readWord: (sess: SimulatorSession, addr: string) => number;
   writeWord: (sess: SimulatorSession, addr: string, val: number) => void;
-  evaluateConditionExpr: (sess: SimulatorSession, expr: string) => boolean;
-  stepSimulator: (sessionId: string, cycles: number) => SimulatorSession;
+  advanceSimulatorStep: (sess: SimulatorSession, cycles: number, condition?: string) => { failure?: string };
   controlSimulator: (
     sessionId: string,
     command: 'RUN' | 'STOP' | 'STEP' | 'RESET' | 'COLD_RESET' | 'WARM_RESET' | 'CLOSE',
@@ -2127,32 +2126,14 @@ export function runFatSuite(
           host.forceAndWriteSimulator(sess.session_id, { unforce: st.unforce_addrs ?? ['ALL'] });
         } else if (st.action === 'write') {
           host.forceAndWriteSimulator(sess.session_id, { bits: st.bits, words: st.words });
-        } else if (st.action === 'step') {
-          host.stepSimulator(sess.session_id, Math.max(1, Math.min(2000, st.cycles ?? 1)));
-        } else if (st.action === 'step_until') {
-          const cond = st.condition ?? 'TRUE';
-          const maxC = Math.max(1, Math.min(2000, st.max_cycles ?? 200));
-          let matched = false;
-          for (let c = 0; c < maxC; c++) {
-            host.stepSimulator(sess.session_id, 1);
-            if (host.evaluateConditionExpr(sess, cond)) {
-              matched = true;
-              break;
-            }
+        } else if (st.action === 'step' || st.action === 'step_until') {
+          const until = st.action === 'step_until';
+          const cycles = until ? st.max_cycles ?? 200 : st.cycles ?? 1;
+          if (!Number.isInteger(cycles) || cycles < 1 || cycles > 2000) {
+            throw new FileTransformError('FAT scan count must be an integer from 1 to 2000');
           }
-          if (!matched) {
-            scenarioPassed = false;
-            stepResults.push({
-              step_index: i,
-              name: stepName,
-              action: st.action,
-              passed: false,
-              scan_count: sess.scan_count,
-              elapsed_ms: sess.elapsed_ms,
-              error: `Condition "${cond}" not met within ${maxC} scans`,
-            });
-            continue;
-          }
+          const step = host.advanceSimulatorStep(sess, cycles, until ? st.condition ?? 'TRUE' : undefined);
+          if (step.failure) throw new FileTransformError(step.failure);
         } else if (st.action === 'trigger_interrupt' && st.task_name) {
           host.triggerInterrupt(sess.session_id, st.task_name);
         }

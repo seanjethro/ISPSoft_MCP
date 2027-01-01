@@ -269,6 +269,7 @@ export interface SimulatorSession {
   traceBuffer: WatchSample[];
   breakpoints: BreakpointRule[];
   lastBreakpointHit: BreakpointRule | null;
+  invariantStop?: string;
   diagnostics: SimulatorDiagnosticsState;
   verification: SimVerificationState;
   created_at: string;
@@ -3825,6 +3826,7 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
   const sess = getSession(sessionId);
   const count = Math.max(1, Math.min(10_000, cycles));
   sess.lastBreakpointHit = null;
+  sess.invariantStop = undefined;
   const wallStartMs = Date.now();
   const rtcNow = new Date(wallStartMs);
   const rtcYear = rtcNow.getFullYear();
@@ -4104,6 +4106,7 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
     if (sess.verification.invariants.length > 0) {
       const invRes = evaluateSafetyInvariants(sess, evaluateConditionExpr);
       if (invRes.shouldStop) {
+        sess.invariantStop = invRes.triggered.find(rule => rule.stop_on_violation)?.name ?? 'Safety invariant';
         sess.mode = 'STOP';
         clearRunTimer(sessionId);
         break;
@@ -4442,7 +4445,7 @@ export function stepSimulatorUntil(sessionId: string, expr: string, maxCycles = 
       conditionMet = true;
       break;
     }
-    if (sess.lastBreakpointHit) {
+    if (sess.lastBreakpointHit || sess.invariantStop) {
       break;
     }
   }
@@ -4456,8 +4459,26 @@ export function stepSimulatorUntil(sessionId: string, expr: string, maxCycles = 
     scan_count: sess.scan_count,
     elapsed_ms: sess.elapsed_ms,
     breakpoint_hit: sess.lastBreakpointHit,
+    invariant_stop: sess.invariantStop,
     snapshot: monitorSimulator(sessionId, addresses, true),
   };
+}
+
+function advanceSimulatorStep(sess: SimulatorSession, cycles: number, condition?: string) {
+  const start = sess.scan_count;
+  const until = condition ? stepSimulatorUntil(sess.session_id, condition, cycles) : null;
+  if (!until) stepSimulator(sess.session_id, cycles);
+  const cyclesExecuted = sess.scan_count - start;
+  let failure: string | undefined;
+  if (sess.invariantStop) {
+    failure = `Invariant "${sess.invariantStop}" stopped execution after ${cyclesExecuted} scans`;
+  } else if (until && !until.condition_met) {
+    const reason = sess.lastBreakpointHit ? `hit breakpoint ${sess.lastBreakpointHit.id}` : 'timed out';
+    failure = `step_until ${reason} after ${cyclesExecuted} scans: ${condition}`;
+  } else if (!until && cyclesExecuted < cycles) {
+    failure = `Step completed only ${cyclesExecuted} of ${cycles} scans`;
+  }
+  return { cyclesExecuted, failure };
 }
 
 export function runSimulatorSequence(
@@ -4494,20 +4515,9 @@ export function runSimulatorSequence(
     }
 
     const assertionFailures: string[] = [];
-    let conditionMet: boolean | null = null;
-    let cyclesExecuted = 0;
-    if (st.step_until) {
-      const untilRes = stepSimulatorUntil(sessionId, st.step_until, st.max_cycles ?? 500);
-      conditionMet = untilRes.condition_met;
-      cyclesExecuted = untilRes.cycles_executed;
-    } else if (st.cycles && st.cycles > 0) {
-      const startScan = sess.scan_count;
-      stepSimulator(sessionId, st.cycles);
-      cyclesExecuted = sess.scan_count - startScan;
-      if (cyclesExecuted < st.cycles) {
-        assertionFailures.push(`Step completed only ${cyclesExecuted} of ${st.cycles} scans`);
-      }
-    }
+    const cycles = st.step_until ? st.max_cycles ?? 500 : st.cycles ?? 0;
+    const step = st.step_until || cycles > 0 ? advanceSimulatorStep(sess, cycles, st.step_until) : null;
+    if (step?.failure) assertionFailures.push(step.failure);
 
     const observed: Record<string, boolean | number> = {};
     if (st.expect) {
@@ -4539,9 +4549,6 @@ export function runSimulatorSequence(
         assertionFailures.push(`assert_expr failed: ${st.assert_expr}`);
       }
     }
-    if (st.step_until && !conditionMet) {
-      assertionFailures.push(`step_until timed out after ${cyclesExecuted} scans: ${st.step_until}`);
-    }
 
     const passed = assertionFailures.length === 0;
     if (!passed) allPassed = false;
@@ -4549,7 +4556,7 @@ export function runSimulatorSequence(
       step: i + 1,
       label: st.label ?? `step_${i + 1}`,
       passed,
-      cycles_executed: cyclesExecuted,
+      cycles_executed: step?.cyclesExecuted ?? 0,
       scan_count: sess.scan_count,
       elapsed_ms: sess.elapsed_ms,
       observed,
@@ -5162,8 +5169,7 @@ function buildVerificationHostOps(): VerificationHostOps {
     writeBit,
     readWord,
     writeWord,
-    evaluateConditionExpr,
-    stepSimulator,
+    advanceSimulatorStep,
     controlSimulator,
     forceAndWriteSimulator: (sessionId, options) => {
       const sess = getSession(sessionId);
