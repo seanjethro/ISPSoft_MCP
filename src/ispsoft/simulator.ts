@@ -4493,18 +4493,22 @@ export function runSimulatorSequence(
       });
     }
 
+    const assertionFailures: string[] = [];
     let conditionMet: boolean | null = null;
     let cyclesExecuted = 0;
     if (st.step_until) {
       const untilRes = stepSimulatorUntil(sessionId, st.step_until, st.max_cycles ?? 500);
       conditionMet = untilRes.condition_met;
       cyclesExecuted = untilRes.cycles_executed;
-    } else if ((st.cycles ?? 0) > 0) {
-      stepSimulator(sessionId, st.cycles!);
-      cyclesExecuted = st.cycles!;
+    } else if (st.cycles && st.cycles > 0) {
+      const startScan = sess.scan_count;
+      stepSimulator(sessionId, st.cycles);
+      cyclesExecuted = sess.scan_count - startScan;
+      if (cyclesExecuted < st.cycles) {
+        assertionFailures.push(`Step completed only ${cyclesExecuted} of ${st.cycles} scans`);
+      }
     }
 
-    const assertionFailures: string[] = [];
     const observed: Record<string, boolean | number> = {};
     if (st.expect) {
       for (const [k, expected] of Object.entries(st.expect)) {
