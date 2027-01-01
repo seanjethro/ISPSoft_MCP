@@ -11,6 +11,7 @@ import {
   forceAndWriteSimulator,
   getSimCoverageReport,
   getWorkbenchSnapshot,
+  manageBreakpoints,
   manageSimFatSuite,
   manageSimPlantTwin,
   manageSimSafetyInvariants,
@@ -233,6 +234,36 @@ test('Time-travel snapshots, Warm/Cold restart retain audit, and Live Modbus FC0
   assert.deepEqual(mbCoilR.values, [true]);
 
   controlSimulator(sid, 'CLOSE');
+});
+
+test('FAT and sequence scans respect breakpoints and stop-on-violation rules', () => {
+  const session_id = startSimulatorSession(createVerificationProject('scan_stops')).session_id;
+  try {
+    manageBreakpoints(session_id, 'add', { expr: 'TRUE', id: 'pause' });
+    const steps = [{ action: 'step', cycles: 5 }, { action: 'step_until', condition: 'FALSE', max_cycles: 4 }];
+    const fat = executeMcpTool('ispsoft_sim_fat_suite', {
+      session_id, action: 'run', suite: { scenarios: [{ steps }] },
+    }).result as { scenario_results: Array<{ step_results: Array<{ error: string; scan_count: number }> }> };
+    const [fixed, until] = fat.scenario_results[0].step_results;
+    assert.match(fixed.error, /1 of 5 scans/);
+    assert.equal(until.scan_count, 2);
+    assert.match(until.error, /pause/);
+
+    manageBreakpoints(session_id, 'clear');
+    manageSimSafetyInvariants(session_id, {
+      action: 'add', name: 'stop here', expression: 'FALSE', stop_on_violation: true,
+    });
+    const sequence = executeMcpTool('ispsoft_sim_run_sequence', {
+      session_id, steps: [{ step_until: 'FALSE', max_cycles: 5 }, { cycles: 1 }], stop_on_failure: true,
+    });
+    assert.equal(sequence.steps_run, 1);
+    assert.equal(sequence.scan_count, 3);
+    assert.match(JSON.stringify(sequence.results), /stop here/);
+    const finalScan = executeMcpTool('ispsoft_sim_run_sequence', { session_id, steps: [{ cycles: 1 }] });
+    assert.equal(finalScan.success, false);
+  } finally {
+    controlSimulator(session_id, 'CLOSE');
+  }
 });
 
 test('Automated FAT suite, portable .fat.json persistence, HTML-escaped sign-off report, and MCP tool parity', () => {
