@@ -1,3 +1,4 @@
+import { mapDevice } from './dvpModbus.js';
 import {
   decodeContainer,
   inspectContainer,
@@ -269,6 +270,7 @@ export interface SimulatorSession {
   traceBuffer: WatchSample[];
   breakpoints: BreakpointRule[];
   lastBreakpointHit: BreakpointRule | null;
+  invariantStop?: string;
   diagnostics: SimulatorDiagnosticsState;
   verification: SimVerificationState;
   created_at: string;
@@ -1171,6 +1173,7 @@ export function reloadSimulatorSession(sessionId: string, projectPath?: string, 
     parseProjectForSim(rawBytes);
 
   sess.project_path = targetPath;
+  sess.verification.lastFatRun = null;
   sess.project_hash = computeContentHash('isp', rawBytes);
   sess.model = String(info.project_model ?? sess.model);
   sess.raw_isp_bytes = rawBytes;
@@ -3825,6 +3828,7 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
   const sess = getSession(sessionId);
   const count = Math.max(1, Math.min(10_000, cycles));
   sess.lastBreakpointHit = null;
+  sess.invariantStop = undefined;
   const wallStartMs = Date.now();
   const rtcNow = new Date(wallStartMs);
   const rtcYear = rtcNow.getFullYear();
@@ -4104,6 +4108,7 @@ export function stepSimulator(sessionId: string, cycles = 1): SimulatorSession {
     if (sess.verification.invariants.length > 0) {
       const invRes = evaluateSafetyInvariants(sess, evaluateConditionExpr);
       if (invRes.shouldStop) {
+        sess.invariantStop = invRes.triggered.find(rule => rule.stop_on_violation)?.name ?? 'Safety invariant';
         sess.mode = 'STOP';
         clearRunTimer(sessionId);
         break;
@@ -4442,7 +4447,7 @@ export function stepSimulatorUntil(sessionId: string, expr: string, maxCycles = 
       conditionMet = true;
       break;
     }
-    if (sess.lastBreakpointHit) {
+    if (sess.lastBreakpointHit || sess.invariantStop) {
       break;
     }
   }
@@ -4456,8 +4461,41 @@ export function stepSimulatorUntil(sessionId: string, expr: string, maxCycles = 
     scan_count: sess.scan_count,
     elapsed_ms: sess.elapsed_ms,
     breakpoint_hit: sess.lastBreakpointHit,
+    invariant_stop: sess.invariantStop,
     snapshot: monitorSimulator(sessionId, addresses, true),
   };
+}
+
+function validateTestTarget(sess: SimulatorSession, name: string, kind: 'bit' | 'word') {
+  const symbol = resolveSymbol(sess, name);
+  const addr = resolveIndexRegisterAddr(sess, name);
+  if (symbol) {
+    if ((symbol.entry.type.toUpperCase() === 'BOOL') === (kind === 'bit')) return;
+  } else if (/^(?:[XYMSTCD]|SM|SR|HC)\d+(?:\.\d+)?$/.test(addr) && !parseBitOfWord(addr)) {
+    if (mapDevice(addr, sess.model).accesses.some(access => access.data_type === kind)) return;
+  } else if (kind === 'bit') {
+    if (parseBitOfWord(addr) || /^[TC]\d+\.(Q|DONE)$/.test(addr) || sess.bits.has(addr)) return;
+  } else if (/^(?:[RVZE]\d+|[TC]\d+\.PV)$/.test(addr) || sess.words.has(addr)) {
+    return;
+  }
+  throw new FileTransformError(`Invalid ${kind} test target: ${name}`);
+}
+
+function advanceSimulatorStep(sess: SimulatorSession, cycles: number, condition?: string) {
+  const start = sess.scan_count;
+  const until = condition ? stepSimulatorUntil(sess.session_id, condition, cycles) : null;
+  if (!until) stepSimulator(sess.session_id, cycles);
+  const cyclesExecuted = sess.scan_count - start;
+  let failure: string | undefined;
+  if (sess.invariantStop) {
+    failure = `Invariant "${sess.invariantStop}" stopped execution after ${cyclesExecuted} scans`;
+  } else if (until && !until.condition_met) {
+    const reason = sess.lastBreakpointHit ? `hit breakpoint ${sess.lastBreakpointHit.id}` : 'timed out';
+    failure = `step_until ${reason} after ${cyclesExecuted} scans: ${condition}`;
+  } else if (!until && cyclesExecuted < cycles) {
+    failure = `Step completed only ${cyclesExecuted} of ${cycles} scans`;
+  }
+  return { cyclesExecuted, failure };
 }
 
 export function runSimulatorSequence(
@@ -4481,9 +4519,29 @@ export function runSimulatorSequence(
   const stepResults: Array<Record<string, unknown>> = [];
   let allPassed = true;
 
+  if (!steps.length) throw new FileTransformError('A sequence requires at least one step');
+  for (const [i, st] of steps.entries()) {
+    const hasValues = [st.bits, st.words, st.force_bits, st.force_words, st.symbols, st.expect]
+      .some(values => values && Object.keys(values).length > 0);
+    if (!hasValues && !st.cycles && !st.step_until?.trim() && !st.assert_expr?.trim()) {
+      throw new FileTransformError(`Step ${i + 1} has no stimulus, scans or checks`);
+    }
+    if (st.cycles !== undefined && (!Number.isInteger(st.cycles) || st.cycles < 0 || st.cycles > 10_000)) {
+      throw new FileTransformError(`Step ${i + 1} cycles must be an integer from 0 to 10000`);
+    }
+    if (st.step_until !== undefined && !st.step_until.trim()) {
+      throw new FileTransformError(`Step ${i + 1} requires a non-empty step_until expression`);
+    }
+    if (st.max_cycles !== undefined && (!Number.isInteger(st.max_cycles) || st.max_cycles < 1 || st.max_cycles > 10_000)) {
+      throw new FileTransformError(`Step ${i + 1} max_cycles must be an integer from 1 to 10000`);
+    }
+  }
+
   for (let i = 0; i < steps.length; i++) {
     const st = steps[i];
     if (st.bits || st.words || st.force_bits || st.force_words || st.symbols) {
+      for (const k of Object.keys({ ...st.bits, ...st.force_bits })) validateTestTarget(sess, k, 'bit');
+      for (const k of Object.keys({ ...st.words, ...st.force_words })) validateTestTarget(sess, k, 'word');
       forceAndWriteSimulator(sessionId, {
         bits: st.bits,
         words: st.words,
@@ -4493,21 +4551,15 @@ export function runSimulatorSequence(
       });
     }
 
-    let conditionMet: boolean | null = null;
-    let cyclesExecuted = 0;
-    if (st.step_until) {
-      const untilRes = stepSimulatorUntil(sessionId, st.step_until, st.max_cycles ?? 500);
-      conditionMet = untilRes.condition_met;
-      cyclesExecuted = untilRes.cycles_executed;
-    } else if ((st.cycles ?? 0) > 0) {
-      stepSimulator(sessionId, st.cycles!);
-      cyclesExecuted = st.cycles!;
-    }
-
     const assertionFailures: string[] = [];
+    const cycles = st.step_until ? st.max_cycles ?? 500 : st.cycles ?? 0;
+    const step = st.step_until || cycles > 0 ? advanceSimulatorStep(sess, cycles, st.step_until) : null;
+    if (step?.failure) assertionFailures.push(step.failure);
+
     const observed: Record<string, boolean | number> = {};
     if (st.expect) {
       for (const [k, expected] of Object.entries(st.expect)) {
+        validateTestTarget(sess, k, typeof expected === 'boolean' ? 'bit' : 'word');
         const up = normAddr(k);
         const sym = resolveSymbol(sess, k);
         let actual: boolean | number;
@@ -4535,9 +4587,6 @@ export function runSimulatorSequence(
         assertionFailures.push(`assert_expr failed: ${st.assert_expr}`);
       }
     }
-    if (st.step_until && !conditionMet) {
-      assertionFailures.push(`step_until timed out after ${cyclesExecuted} scans: ${st.step_until}`);
-    }
 
     const passed = assertionFailures.length === 0;
     if (!passed) allPassed = false;
@@ -4545,7 +4594,7 @@ export function runSimulatorSequence(
       step: i + 1,
       label: st.label ?? `step_${i + 1}`,
       passed,
-      cycles_executed: cyclesExecuted,
+      cycles_executed: step?.cyclesExecuted ?? 0,
       scan_count: sess.scan_count,
       elapsed_ms: sess.elapsed_ms,
       observed,
@@ -4891,6 +4940,7 @@ export function onlineEditSimulatorPou(
 
   // Commit staged updates atomically and invalidate cached SFC/FBD execution plans
   pou.lang = nextLang;
+  sess.verification.lastFatRun = null;
   pou.stCode = nextStCode;
   pou.networks = nextNetworks;
   pou.sfcChart = nextSfcChart;
@@ -5158,8 +5208,8 @@ function buildVerificationHostOps(): VerificationHostOps {
     writeBit,
     readWord,
     writeWord,
-    evaluateConditionExpr,
-    stepSimulator,
+    advanceSimulatorStep,
+    validateTestTarget,
     controlSimulator,
     forceAndWriteSimulator: (sessionId, options) => {
       const sess = getSession(sessionId);
@@ -5489,6 +5539,7 @@ export function manageSimFatSuite(
     return { success: true, session_id: sessionId, ...saved, suites: listSavedFatSuites() };
   }
   if (options.action === 'run') {
+    sess.verification.lastFatRun = null;
     let suite = options.suite;
     if (!suite && options.suite_path) {
       const raw = readFileBuffer(options.suite_path).toString('utf-8');

@@ -11,10 +11,13 @@ import {
   forceAndWriteSimulator,
   getSimCoverageReport,
   getWorkbenchSnapshot,
+  manageBreakpoints,
   manageSimFatSuite,
   manageSimPlantTwin,
   manageSimSafetyInvariants,
   manageSimSnapshots,
+  onlineEditSimulatorPou,
+  reloadSimulatorSession,
   runSimModbusProbe,
   runSimPowerCycle,
   runSimSafetyAudit,
@@ -233,6 +236,110 @@ test('Time-travel snapshots, Warm/Cold restart retain audit, and Live Modbus FC0
   assert.deepEqual(mbCoilR.values, [true]);
 
   controlSimulator(sid, 'CLOSE');
+});
+
+test('FAT and sequence scans respect breakpoints and stop-on-violation rules', () => {
+  const session_id = startSimulatorSession(createVerificationProject('scan_stops')).session_id;
+  try {
+    manageBreakpoints(session_id, 'add', { expr: 'TRUE', id: 'pause' });
+    const steps = [{ action: 'step', cycles: 5 }, { action: 'step_until', condition: 'FALSE', max_cycles: 4 }];
+    const fat = executeMcpTool('ispsoft_sim_fat_suite', {
+      session_id, action: 'run', suite: { scenarios: [{ steps }] },
+    }).result as { scenario_results: Array<{ step_results: Array<{ error: string; scan_count: number }> }> };
+    const [fixed, until] = fat.scenario_results[0].step_results;
+    assert.match(fixed.error, /1 of 5 scans/);
+    assert.equal(until.scan_count, 2);
+    assert.match(until.error, /pause/);
+
+    manageBreakpoints(session_id, 'clear');
+    manageSimSafetyInvariants(session_id, {
+      action: 'add', name: 'stop here', expression: 'FALSE', stop_on_violation: true,
+    });
+    const sequence = executeMcpTool('ispsoft_sim_run_sequence', {
+      session_id, steps: [{ step_until: 'FALSE', max_cycles: 5 }, { cycles: 1 }], stop_on_failure: true,
+    });
+    assert.equal(sequence.steps_run, 1);
+    assert.equal(sequence.scan_count, 3);
+    assert.match(JSON.stringify(sequence.results), /stop here/);
+    const finalScan = executeMcpTool('ispsoft_sim_run_sequence', { session_id, steps: [{ cycles: 1 }] });
+    assert.equal(finalScan.success, false);
+  } finally {
+    controlSimulator(session_id, 'CLOSE');
+  }
+});
+
+test('empty sequences and missing checks cannot pass as completed tests', () => {
+  const session_id = startSimulatorSession('/workspace/sample_es2.isp').session_id;
+  try {
+    for (const steps of [[], [{}], [{ cycles: -1 }], [{ step_until: '' }], [{ expect: {} }], [{ step_until: 'TRUE', max_cycles: 0 }]]) {
+      const sequence = executeMcpTool('ispsoft_sim_run_sequence', { session_id, steps });
+      assert.equal(sequence.success, false, JSON.stringify(steps));
+    }
+    for (const scenarios of [[], [{ steps: [] }]]) {
+      const fat = executeMcpTool('ispsoft_sim_fat_suite', { session_id, action: 'run', suite: { scenarios } });
+      assert.equal(fat.success, false, JSON.stringify(scenarios));
+    }
+    const steps = ['asset', 'assert', 'step_until', 'force', 'write', 'inject_fault', 'trigger_interrupt', 'load_plant_preset']
+      .map(action => ({ action }));
+    const fat = executeMcpTool('ispsoft_sim_fat_suite', {
+      session_id, action: 'run', suite: { scenarios: [{ steps }] },
+    }).result as { passed: boolean; scenario_results: Array<{ steps_passed: number }> };
+    assert.equal(fat.passed, false);
+    assert.equal(fat.scenario_results[0].steps_passed, 0);
+  } finally {
+    controlSimulator(session_id, 'CLOSE');
+  }
+});
+
+test('FAT and sequences reject unknown devices and wrong bit or word types', () => {
+  const session_id = startSimulatorSession('/workspace/sample_es2.isp').session_id;
+  try {
+    const steps = [
+      { action: 'assert', expect: { INVALID: false } },
+      { action: 'assert', expect: { INVALID: 0 } },
+      { action: 'assert', expect: { X8: false } },
+      { action: 'assert', expect: { D0: false } },
+      { action: 'assert', expect: { M0: 0 } },
+      { action: 'write', bits: { INVALID: true } },
+      { action: 'force', words: { INVALID: 123 } },
+    ];
+    const fat = executeMcpTool('ispsoft_sim_fat_suite', {
+      session_id, action: 'run', suite: { scenarios: [{ steps }] },
+    }).result as { passed: boolean; scenario_results: Array<{ steps_passed: number }> };
+    assert.equal(fat.passed, false);
+    assert.equal(fat.scenario_results[0].steps_passed, 0);
+    for (const { action, ...step } of steps) {
+      const result = executeMcpTool('ispsoft_sim_run_sequence', { session_id, steps: [step] });
+      assert.equal(result.success, false, JSON.stringify(step));
+    }
+    const expect = { X10: false, D50: 0, 'D50.2': false, 'T0.Q': false, 'T0.PV': 0 };
+    assert.equal(executeMcpTool('ispsoft_sim_run_sequence', { session_id, steps: [{ expect }] }).success, true);
+  } finally {
+    controlSimulator(session_id, 'CLOSE');
+  }
+});
+
+test('FAT sign-off requires a completed run for the current simulator program', () => {
+  const session_id = startSimulatorSession('/workspace/sample_es2.isp').session_id;
+  const tool = (action: string, suite?: unknown) => executeMcpTool('ispsoft_sim_fat_suite', {
+    session_id, action, suite, save_to_workspace: false,
+  });
+  const suite = { id: 'check', name: 'Check', scenarios: [{ id: 's', name: 'S', steps: [{ action: 'step', cycles: 1 }] }] };
+  try {
+    assert.equal(tool('report').verdict, 'FAIL');
+    assert.equal(tool('run', suite).success, true);
+    assert.match(String(tool('report').verdict), /^PASS/);
+    onlineEditSimulatorPou(session_id, { pouName: 'Prog0', ilCode: 'LD X0\nOUT Y0', persistToDisk: false });
+    assert.equal(tool('report').verdict, 'FAIL');
+    assert.equal(tool('run', suite).success, true);
+    reloadSimulatorSession(session_id);
+    assert.equal(tool('report').verdict, 'FAIL');
+    assert.equal(tool('run', suite).success, true);
+    assert.equal(tool('run', { scenarios: [] }).success, false);
+    assert.equal(tool('report').verdict, 'FAIL');
+  } finally {
+    controlSimulator(session_id, 'CLOSE');
+  }
 });
 
 test('Automated FAT suite, portable .fat.json persistence, HTML-escaped sign-off report, and MCP tool parity', () => {
