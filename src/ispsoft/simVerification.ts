@@ -2072,6 +2072,10 @@ export function runFatSuite(
   source: 'mcp' | 'workbench' = 'workbench',
 ): FatRunResult {
   const t0 = Date.now();
+  if (!Array.isArray(suite.scenarios) || !suite.scenarios.length ||
+      suite.scenarios.some(s => !Array.isArray(s.steps) || !s.steps.length)) {
+    throw new FileTransformError('FAT requires at least one scenario and at least one step per scenario');
+  }
   if (suite.plant_preset) {
     loadPlantTwinPreset(sess, suite.plant_preset, { apply_suggested_invariants: false, source });
   }
@@ -2120,22 +2124,33 @@ export function runFatSuite(
           }
         } else if (st.action === 'clear_faults') {
           for (const f of sess.verification.plant.faults) f.enabled = false;
-        } else if (st.action === 'force') {
-          host.forceAndWriteSimulator(sess.session_id, { force_bits: st.bits, force_words: st.words });
+        } else if (st.action === 'force' || st.action === 'write') {
+          if (!Object.keys(st.bits ?? {}).length && !Object.keys(st.words ?? {}).length) {
+            throw new FileTransformError(`${st.action} requires bits or words`);
+          }
+          host.forceAndWriteSimulator(sess.session_id, st.action === 'force'
+            ? { force_bits: st.bits, force_words: st.words }
+            : { bits: st.bits, words: st.words });
         } else if (st.action === 'unforce') {
           host.forceAndWriteSimulator(sess.session_id, { unforce: st.unforce_addrs ?? ['ALL'] });
-        } else if (st.action === 'write') {
-          host.forceAndWriteSimulator(sess.session_id, { bits: st.bits, words: st.words });
         } else if (st.action === 'step' || st.action === 'step_until') {
           const until = st.action === 'step_until';
+          if (until && !st.condition?.trim()) throw new FileTransformError('step_until requires a condition');
           const cycles = until ? st.max_cycles ?? 200 : st.cycles ?? 1;
           if (!Number.isInteger(cycles) || cycles < 1 || cycles > 2000) {
             throw new FileTransformError('FAT scan count must be an integer from 1 to 2000');
           }
-          const step = host.advanceSimulatorStep(sess, cycles, until ? st.condition ?? 'TRUE' : undefined);
+          const step = host.advanceSimulatorStep(sess, cycles, until ? st.condition : undefined);
           if (step.failure) throw new FileTransformError(step.failure);
         } else if (st.action === 'trigger_interrupt' && st.task_name) {
-          host.triggerInterrupt(sess.session_id, st.task_name);
+          const interrupt = host.triggerInterrupt(sess.session_id, st.task_name);
+          if (!interrupt.success) throw new FileTransformError(String(interrupt.status));
+        } else if (st.action === 'assert') {
+          if (!Object.keys(st.expect ?? {}).length && !st.expect_invariants_clean && st.max_scan_ms === undefined) {
+            throw new FileTransformError('assert requires expect, expect_invariants_clean or max_scan_ms');
+          }
+        } else {
+          throw new FileTransformError(`Unknown or incomplete FAT action: ${st.action}`);
         }
 
         const mismatches: Array<{ address: string; expected: boolean | number; actual: boolean | number | null }> = [];
@@ -2290,7 +2305,7 @@ export function generateFatSignOffReport(
   const powerCycle = sess.verification.lastPowerCycleAudit;
 
   const overallVerdict: 'PASS' | 'PASS_WITH_WARNINGS' | 'FAIL' =
-    audit.verdict === 'FAIL' || (fatRun && !fatRun.passed)
+    audit.verdict === 'FAIL' || !fatRun?.passed
       ? 'FAIL'
       : audit.verdict === 'PASS_WITH_WARNINGS'
         ? 'PASS_WITH_WARNINGS'
@@ -2420,7 +2435,7 @@ export function generateFatSignOffReport(
   <h2>3. Automated FAT Scenarios</h2>
   ${
     !fatRun
-      ? '<p class="meta">No automated FAT suite executed in this session yet.</p>'
+      ? '<p class="meta">Run a FAT suite for the current simulator program before sign-off.</p>'
       : `<p class="meta">Suite: ${escapeHtml(fatRun.suite_name)} · Result: ${fatRun.passed ? 'PASSED' : 'FAILED'} (${fatRun.scenarios_passed}/${fatRun.scenarios_total} scenarios)</p>
         <table><thead><tr><th>Scenario</th><th>Steps</th><th>Status</th><th>Duration</th></tr></thead><tbody>${fatRun.scenario_results
           .map(

@@ -1172,6 +1172,7 @@ export function reloadSimulatorSession(sessionId: string, projectPath?: string, 
     parseProjectForSim(rawBytes);
 
   sess.project_path = targetPath;
+  sess.verification.lastFatRun = null;
   sess.project_hash = computeContentHash('isp', rawBytes);
   sess.model = String(info.project_model ?? sess.model);
   sess.raw_isp_bytes = rawBytes;
@@ -4502,6 +4503,24 @@ export function runSimulatorSequence(
   const stepResults: Array<Record<string, unknown>> = [];
   let allPassed = true;
 
+  if (!steps.length) throw new FileTransformError('A sequence requires at least one step');
+  for (const [i, st] of steps.entries()) {
+    const hasValues = [st.bits, st.words, st.force_bits, st.force_words, st.symbols, st.expect]
+      .some(values => values && Object.keys(values).length > 0);
+    if (!hasValues && !st.cycles && !st.step_until?.trim() && !st.assert_expr?.trim()) {
+      throw new FileTransformError(`Step ${i + 1} has no stimulus, scans or checks`);
+    }
+    if (st.cycles !== undefined && (!Number.isInteger(st.cycles) || st.cycles < 0 || st.cycles > 10_000)) {
+      throw new FileTransformError(`Step ${i + 1} cycles must be an integer from 0 to 10000`);
+    }
+    if (st.step_until !== undefined && !st.step_until.trim()) {
+      throw new FileTransformError(`Step ${i + 1} requires a non-empty step_until expression`);
+    }
+    if (st.max_cycles !== undefined && (!Number.isInteger(st.max_cycles) || st.max_cycles < 1 || st.max_cycles > 10_000)) {
+      throw new FileTransformError(`Step ${i + 1} max_cycles must be an integer from 1 to 10000`);
+    }
+  }
+
   for (let i = 0; i < steps.length; i++) {
     const st = steps[i];
     if (st.bits || st.words || st.force_bits || st.force_words || st.symbols) {
@@ -4902,6 +4921,7 @@ export function onlineEditSimulatorPou(
 
   // Commit staged updates atomically and invalidate cached SFC/FBD execution plans
   pou.lang = nextLang;
+  sess.verification.lastFatRun = null;
   pou.stCode = nextStCode;
   pou.networks = nextNetworks;
   pou.sfcChart = nextSfcChart;
@@ -5499,6 +5519,7 @@ export function manageSimFatSuite(
     return { success: true, session_id: sessionId, ...saved, suites: listSavedFatSuites() };
   }
   if (options.action === 'run') {
+    sess.verification.lastFatRun = null;
     let suite = options.suite;
     if (!suite && options.suite_path) {
       const raw = readFileBuffer(options.suite_path).toString('utf-8');
